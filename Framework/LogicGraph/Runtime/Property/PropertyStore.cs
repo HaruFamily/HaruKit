@@ -20,6 +20,16 @@ internal sealed class PropertyStore
     /// <summary>把所有 scope 的目前值退回未寫入狀態。</summary>
     // 不丟掉 scope 物件：已經拿到 scope 的 TokenTable 會繼續用手上那一份，換新的只會讓明確初始化對它們無效。
     internal void Initialize() => root?.Initialize();
+
+    /// <summary>記下所有 scope 的目前值；尚未建立任何 scope 時回 null。</summary>
+    internal PropertyScope.Snapshot Capture() => root?.Capture();
+
+    /// <summary>回到 Capture 當時的值；之後才出現的 scope 與定義退回未寫入。null 表示當時還沒有任何值。</summary>
+    internal void Restore(PropertyScope.Snapshot snapshot)
+    {
+        if (snapshot == null) root?.Initialize();
+        else root?.Restore(snapshot);
+    }
 }
 
 internal sealed class PropertyScope
@@ -141,6 +151,52 @@ internal sealed class PropertyScope
             value.HasInitial = false;
         }
         foreach (PropertyScope scope in assets.Values) scope.Initialize();
+    }
+
+    /// <summary>一個保存用 scope 與其資產呼叫 scope 的值快照。</summary>
+    internal sealed class Snapshot
+    {
+        internal readonly Dictionary<GraphProperty, (object current, bool written)> Values = new(PropertyReferenceComparer.Instance);
+        internal readonly Dictionary<(ScriptableObject asset, GraphNode caller), Snapshot> Assets = new();
+    }
+
+    // 只對保存用 scope（圖實例 root 與其資產呼叫位置）有意義；單次執行的暫存 scope 隨執行結束，不在快照內。
+    // 值用深層複製隔開：清單這類參考型別在快照之後被原地修改，還原時仍回到當時的內容。
+    internal Snapshot Capture()
+    {
+        var snapshot = new Snapshot();
+        foreach (var pair in values)
+            if (pair.Value.Written) snapshot.Values.Add(pair.Key, (GraphDeepCopy.Copy(pair.Value.Current), true));
+        foreach (var pair in assets) snapshot.Assets.Add(pair.Key, pair.Value.Capture());
+        return snapshot;
+    }
+
+    internal void Restore(Snapshot snapshot)
+    {
+        // 與 Initialize 相同：換代讓還握著舊暫存值的執行表丟掉它們。
+        generation++;
+        foreach (var pair in values)
+        {
+            Value value = pair.Value;
+            value.Initial = null;
+            value.HasInitial = false;
+            if (snapshot.Values.TryGetValue(pair.Key, out var saved))
+            {
+                // 再複製一次，同一份快照可以重複還原。
+                value.Current = GraphDeepCopy.Copy(saved.current);
+                value.Written = true;
+            }
+            else
+            {
+                value.Current = null;
+                value.Written = false;
+            }
+        }
+        foreach (var pair in assets)
+        {
+            if (snapshot.Assets.TryGetValue(pair.Key, out Snapshot child)) pair.Value.Restore(child);
+            else pair.Value.Initialize();
+        }
     }
 
     private bool TryFind(GraphProperty property, out Value value)

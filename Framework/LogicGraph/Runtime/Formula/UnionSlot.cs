@@ -42,18 +42,10 @@ namespace HaruFamily.Framework.LogicGraph
             string error = ConfigurationError;
             if (error != null) throw new InvalidOperationException(error);
             // 執行觀察、停用、Token／Property 與資產 scope 均由內層 Slot 負責，外層不重複 EnterNode。
-            try
-            {
-                TResult result = await OnEvaluate(pack, tokens);
-                tokens?.CancellationToken.ThrowIfCancellationRequested();
-                return result;
-            }
-            catch (OperationCanceledException) { throw; }
-            catch (Exception exception)
-            {
-                Debug.LogWarning($"[LogicGraph] {GetType().Name} 求值失敗：{exception.Message}，改用 default({typeof(TResult).Name})。");
-                return default;
-            }
+            // 求值例外與取消都向外傳遞，不改用 default（與 FormulaSlot 相同）。
+            TResult result = await OnEvaluate(pack, tokens);
+            tokens?.CancellationToken.ThrowIfCancellationRequested();
+            return result;
         }
 
         protected abstract UniTask<TResult> OnEvaluate(TPack pack, TokenTable<TPack> tokens);

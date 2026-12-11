@@ -17,6 +17,7 @@ public sealed class LogicGraphUsage<TTiming, TPack> where TTiming : Enum
 {
     private List<TTiming> timings;
     private readonly List<(string Name, string Path)> requiredTokens = new();
+    private readonly List<(Type Family, string Name, string Path)> requiredProperties = new();
     private readonly List<Action<LogicGraph<TTiming, TPack>, LogicGraphValidation>> validators = new();
     private string configurationError;
 
@@ -37,6 +38,19 @@ public sealed class LogicGraphUsage<TTiming, TPack> where TTiming : Enum
         if (names == null) return;
         foreach (var name in names) RequireToken(name, fieldPath);
     }
+
+    /// <summary>宣告圖外會以 <see cref="LogicGraph{TTiming, TPack}.WriteProperty"/> 寫入的 Property；family 是它的 Slot 型別。</summary>
+    /// <remarks>WriteProperty 找不到定義時只回 false；先宣告，名稱或族對不上會在編輯期驗證就報錯。</remarks>
+    public void RequireProperty(Type family, string name, string fieldPath = null)
+    {
+        if (family == null) throw new ArgumentNullException(nameof(family));
+        if (string.IsNullOrWhiteSpace(name)) return;
+        var item = (family, name, fieldPath);
+        if (!requiredProperties.Contains(item)) requiredProperties.Add(item);
+    }
+
+    public void RequireProperty<TSlot>(string name, string fieldPath = null) where TSlot : FormulaSlotBase
+        => RequireProperty(typeof(TSlot), name, fieldPath);
 
     /// <summary>只在需要專案特殊規則時加入；graph 永遠是當次驗證的文件或工作副本。</summary>
     public void AddValidation(Action<LogicGraph<TTiming, TPack>, LogicGraphValidation> validate)
@@ -72,6 +86,18 @@ public sealed class LogicGraphUsage<TTiming, TPack> where TTiming : Enum
         foreach (var required in requiredTokens)
             if (!declared.Contains(required.Name))
                 report.Error("logicgraph.external-token.missing", $"圖外引用了不存在的 Token '{required.Name}'。", required.Path);
+
+        foreach (var required in requiredProperties)
+        {
+            GraphProperty found = null;
+            foreach (GraphProperty property in graph.Properties)
+                if (property != null && string.Equals(property.Name, required.Name, StringComparison.Ordinal)) { found = property; break; }
+            if (found == null)
+                report.Error("logicgraph.external-property.missing", $"圖外會寫入不存在的 Property '{required.Name}'。", required.Path);
+            else if (found.FamilyType != required.Family)
+                report.Error("logicgraph.external-property.family-mismatch",
+                    $"圖外寫入 Property '{required.Name}' 使用 {required.Family.Name}，圖裡的定義是 {found.FamilyType?.Name ?? "未指定"}。", required.Path);
+        }
 
         foreach (var validate in validators)
         {
