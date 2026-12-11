@@ -260,6 +260,9 @@ where TTiming : Enum
                 Issue("property.duplicate", $"Property 名稱重複：'{property.Name}'", at);
             if (property.Slot == null)
                 Issue("property.slot-missing", $"Property '{property.Name}' 沒有指定型別", at);
+            // 值存在值庫資產裡；沒指定就沒有地方存，讀到的永遠是初始內容、寫入一律失敗。
+            if (property.Store == null)
+                Issue("property.store-missing", $"Property '{property.Name}' 沒有指定值庫", at);
         }
     }
 

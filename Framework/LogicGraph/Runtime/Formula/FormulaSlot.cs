@@ -126,8 +126,11 @@ public abstract class FormulaSlot<TResult, TFormula, TToken, TAsset, TPack> : Fo
             case NodeKind.Property:
             {
                 GraphProperty property = _node.Property;
-                if (property?.FamilyType != FamilyType || tokens?.Properties == null) return Mismatch("Property");
-                return tokens.Properties.Read<TResult>(property);
+                // 值住在 Property 指定的值庫；沒有儲存位置（未指定值庫）由驗證報錯，求值走保底。
+                if (property?.FamilyType != FamilyType || !property.IsBound) return Mismatch("Property");
+                object value = property.CurrentValue;
+                if (value == null && default(TResult) is null) return default;
+                return value is TResult typed ? typed : Mismatch("Property");
             }
             default:
                 return default;   // Empty：存檔驗證會擋，求值使用型別預設值。

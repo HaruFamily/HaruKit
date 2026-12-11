@@ -45,14 +45,11 @@ namespace HaruFamily.Tools.AssetPipeline
         /// <summary>替換目前值。沒接 Property 就什麼都不做。</summary>
         // 派發收在這裡，對稱 FormulaSlot.Evaluate／ActionSlot.Execute：
         // 呼叫端不必自己取 Target、判 null。
-        /// <returns>實際寫入為 true；沒接、停用或族不符為 false。</returns>
+        /// <returns>實際寫入為 true；沒接、停用、族不符或該 Property 沒有指定值庫為 false。</returns>
         public bool Write(TResult value)
         {
             GraphProperty property = Target;
-            if (property == null) return false;
-
-            property.SetValue(value);
-            return true;
+            return property != null && property.SetValue(value);
         }
     }
 }

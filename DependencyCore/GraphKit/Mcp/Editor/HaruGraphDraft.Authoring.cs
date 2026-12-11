@@ -205,7 +205,8 @@ public static partial class HaruGraphDraft
             if (library == "property") return Page(((session.Document as IPropertyOwner)?.Properties ?? new List<GraphProperty>())
                 .Where(item => item != null).Select(item => (object)new { definition_id = item.Id, name = item.Name,
                     family = item.FamilyType?.AssemblyQualifiedName, result_type = item.ResultType?.AssemblyQualifiedName,
-                    value_format = ValueFormat(item.ResultType), retain_value = item.RetainValue, initial_is_null = item.InitialValueIsNull }));
+                    value_format = ValueFormat(item.ResultType), store_path = item.Store != null ? AssetDatabase.GetAssetPath(item.Store) : null,
+                    store_key = item.Key, initial_is_null = item.InitialValueIsNull }));
             if (library == "types") return Page(DefinitionTypes(draft).Select(type => (object)new { type = type.AssemblyQualifiedName,
                     label = HGReflect.TypeName(type), kind = typeof(GraphToken).IsAssignableFrom(type) ? "token" : "family" }));
             return Error("invalid_library", "library must be token, property or types.");
@@ -231,11 +232,18 @@ public static partial class HaruGraphDraft
             else
             {
                 if (definition is not GraphProperty property) return Error("invalid_library", "configure_property requires library property.");
-                JToken retain = input.GetRaw("retain_value"), initial = input.GetRaw("value");
-                if (retain != null && retain.Type != JTokenType.Boolean) return Error("invalid_value", "retain_value must be a JSON boolean.");
+                JToken storePath = input.GetRaw("store_path"), storeKey = input.GetRaw("store_key"), initial = input.GetRaw("value");
+                if (storePath != null && storePath.Type != JTokenType.String || storeKey != null && storeKey.Type != JTokenType.String)
+                    return Error("invalid_value", "store_path and store_key must be JSON strings; use an empty string to clear.");
+                GraphStore store = null;
+                if (storePath != null && storePath.ToObject<string>().Length > 0)
+                {
+                    store = AssetDatabase.LoadAssetAtPath<GraphStore>(storePath.ToObject<string>());
+                    if (store == null) return Error("asset_unavailable", "store_path must be the exact project path of a GraphStore asset.");
+                }
                 object value = null;
                 if (initial != null && !TryValue(initial, property.ResultType, out value)) return Error("invalid_value", "Initial value must match the declared result type and value_format; all object components are required and numeric components must be finite and in range.");
-                result = session.ConfigureProperty(property, retain?.ToObject<bool>(), initial != null, value);
+                result = session.ConfigureProperty(property, storePath != null, store, storeKey != null, storeKey?.ToObject<string>(), initial != null, value);
             }
             return CommandResult(draft, result, action, new { library, definition_id = id, name });
         }

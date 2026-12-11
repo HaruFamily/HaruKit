@@ -247,6 +247,9 @@ public static class HGValidator
             if (property.Slot == null)
                 Err(report, "graphkit.property.slot-missing", focus, "Property", $"Property '{property.Name}' 沒有型別",
                     "在變數庫移除遺失型別的定義並重建。", null, property);
+            if (property.Store == null)
+                Err(report, "graphkit.property.store-missing", focus, "Property", $"Property '{property.Name}' 沒有指定值庫",
+                    "在變數庫展開這個 Property，指定存放值的值庫資產。", null, property);
         }
     }
 

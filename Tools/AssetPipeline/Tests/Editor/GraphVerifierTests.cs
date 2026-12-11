@@ -10,6 +10,21 @@ namespace HaruFamily.Tools.AssetPipeline.Tests
 {
     public sealed class GraphVerifierTests
     {
+        // 測試用值庫：Property 的值存在這裡，每個測試結束時銷毀。
+        private readonly List<GraphStore> stores = new();
+        private GraphStore NewStore()
+        {
+            var store = ScriptableObject.CreateInstance<GraphStore>();
+            stores.Add(store);
+            return store;
+        }
+
+        [TearDown]
+        public void DestroyStores()
+        {
+            foreach (var store in stores) if (store != null) UnityEngine.Object.DestroyImmediate(store);
+            stores.Clear();
+        }
         [Test]
         public void ObjectSlot_ReadsGameObjectToken_WithNullAndSourceFallback()
         {
@@ -55,9 +70,10 @@ namespace HaruFamily.Tools.AssetPipeline.Tests
         public void ObjectSlot_ReadsGameObjectProperty_ButObjectWriterCannotWriteIt(bool hasInitialValue)
         {
             var value = new GameObject("Property result");
+            var store = NewStore();
             try
             {
-                var property = new GraphProperty("Object", new GameObjectSlot(value)) { InitialValueIsNull = !hasInitialValue, RetainValue = true };
+                var property = new GraphProperty("Object", new GameObjectSlot(value)) { InitialValueIsNull = !hasInitialValue, Store = store };
                 var node = new GraphNode();
                 node.SetProperty(property);
                 var action = new ReadObject();
@@ -117,7 +133,7 @@ namespace HaruFamily.Tools.AssetPipeline.Tests
 
             if (propertySource)
             {
-                var property = new GraphProperty("Value", foreign);
+                var property = new GraphProperty("Value", foreign) { Store = NewStore() };
                 graph.Properties.Add(property);
                 node.SetProperty(property);
             }

@@ -89,6 +89,7 @@ namespace HaruFamily.Tools.AssetPipeline
                 if (string.IsNullOrWhiteSpace(property.Name))
                     errors.Add("assetpipeline.property.name-missing", $"Property[{i}]", "Property 沒有名字。");
                 if (property.Slot == null) { errors.Add("assetpipeline.property.slot-missing", path, "沒有指定型別。"); continue; }
+                if (property.Store == null) errors.Add("assetpipeline.property.store-missing", path, "沒有指定值庫。");
 
                 if (!string.IsNullOrWhiteSpace(property.Name) && !seen.Add(property.Name))
                     errors.Add("assetpipeline.property.duplicate", path, "與另一個 Property 重名。");

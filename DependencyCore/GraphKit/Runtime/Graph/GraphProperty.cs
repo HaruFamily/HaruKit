@@ -3,7 +3,7 @@ namespace HaruFamily.DependencyCore.GraphKit
 using System;
 using UnityEngine;
 
-/// <summary>圖層的具名型別化儲存定義；節點只引用，執行期值由各執行層管理。</summary>
+/// <summary>圖層的具名型別化儲存定義；節點只引用。值存在它指定的 <see cref="GraphStore"/> 值庫裡，以（族, Key）為鍵。</summary>
 [Serializable]
 public class GraphProperty
 {
@@ -33,27 +33,29 @@ public class GraphProperty
         _slot.DefaultObject = value;
     }
 
-    // 執行生命週期；新定義預設只在本次執行有效。
+    // 值存在哪：值庫資產＋Key。值庫決定和誰共用，Key 決定是值庫裡的哪一格。
     [SerializeField]
-    private bool _executionLocal = true;
+    private GraphStore _store;
 
-    /// <summary>保留到圖實例結束；關閉時只在本次執行鏈內有效。</summary>
-    public bool RetainValue { get => !_executionLocal; set => _executionLocal = !value; }
+    // 空字串＝沿用名稱當 Key；只有同一個值庫裡要和名稱不同時才另外指定。
+    [SerializeField]
+    private string _key;
 
-    [NonSerialized]
-    private object _current;
+    /// <summary>目前值存放的值庫。未指定時這顆 Property 沒有儲存位置：讀到初始內容、寫入失敗，驗證會報錯。</summary>
+    public GraphStore Store { get => _store; set => _store = value; }
 
-    [NonSerialized]
-    private bool _written;
+    /// <summary>值庫裡的 Key；沒有另外指定時就是名稱。</summary>
+    public string Key
+    {
+        get => string.IsNullOrEmpty(_key) ? Name : _key;
+        set => _key = string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+    }
 
-    [NonSerialized]
-    private bool _resolvingInput;
+    /// <summary>是否另外指定了 Key（false＝沿用名稱）。</summary>
+    public bool HasExplicitKey => !string.IsNullOrEmpty(_key);
 
-    [NonSerialized]
-    private object _executionInitial;
-
-    [NonSerialized]
-    private bool _hasExecutionInitial;
+    /// <summary>值庫、族與 Key 都齊全，才有地方存值。</summary>
+    public bool IsBound => _store != null && FamilyType != null && !string.IsNullOrEmpty(Key);
 
     public GraphProperty() { }
 
@@ -102,63 +104,25 @@ public class GraphProperty
     /// <summary>初始內容，可明確指定 null；定義的型別 Slot 不參與求值。</summary>
     public object InitialValue => _nullInitialValue ? null : _slot?.DefaultObject;
 
-    /// <summary>目前值。尚未寫入時回初始內容；參考型別取得的是同一份引用，不做複製隔離。</summary>
-    public object CurrentValue
-    {
-        get
-        {
-            if (_written) return _current;
-            if (RetainValue) return InitialValue;
-            if (!_hasExecutionInitial)
-            {
-                _executionInitial = GraphDeepCopy.Copy(InitialValue);
-                _hasExecutionInitial = true;
-            }
-            return _executionInitial;
-        }
-    }
+    /// <summary>目前值。尚未寫入時回初始內容的執行期副本（落地在值庫裡，之後讀到同一份）；沒有儲存位置時回定義上的初始內容。</summary>
+    public object CurrentValue => IsBound ? _store.Read(FamilyType, Key, InitialValue) : InitialValue;
 
     /// <summary>是否已被寫入過。未寫入不是錯誤，讀取一律回初始內容。</summary>
-    public bool HasValue => _written;
+    public bool HasValue => IsBound && _store.IsWritten(FamilyType, Key);
 
-    /// <summary>替換目前值。只替換，不追加、不合併、不去重、不複製。</summary>
-    public void SetValue(object value)
+    /// <summary>替換目前值。只替換，不追加、不合併、不去重、不複製。沒有儲存位置時回 false。</summary>
+    public bool SetValue(object value)
     {
-        _current = value;
-        _written = true;
-    }
-
-    /// <summary>明確初始化：回到當時的初始內容。已被原地修改的共用清單不保證還原成修改前的內容。</summary>
-    public void Initialize()
-    {
-        _current = null;
-        _written = false;
-        _executionInitial = null;
-        _hasExecutionInitial = false;
-    }
-
-    /// <summary>取回目前值的備份，交給呼叫端保管。</summary>
-    // 只記「有沒有寫過」與寫過的引用；交易回復的清單內容備份由使用端負責，這裡不做深層複製。
-    public (object value, bool written) CaptureValue() => (_current, _written);
-
-    /// <summary>用 <see cref="CaptureValue"/> 的備份還原目前值。</summary>
-    public void RestoreValue((object value, bool written) snapshot)
-    {
-        _current = snapshot.value;
-        _written = snapshot.written;
-    }
-
-    /// <summary>避免 Property 輸入間接讀回自己時遞迴求值。</summary>
-    public bool TryEnterInputEvaluation()
-    {
-        if (_resolvingInput) return false;
-        _resolvingInput = true;
+        if (!IsBound) return false;
+        _store.Write(FamilyType, Key, value);
         return true;
     }
 
-    public void ExitInputEvaluation() => _resolvingInput = false;
-
-
+    /// <summary>明確初始化：值庫裡這一格回到未寫入，之後讀到初始內容。</summary>
+    public void Initialize()
+    {
+        if (IsBound) _store.Remove(FamilyType, Key);
+    }
 }
 
 }

@@ -127,7 +127,7 @@ where TTiming : Enum
     [NonSerialized] private string executionRevision;
     [NonSerialized] private List<GraphExecutionSession> activeExecutions;
     [NonSerialized] private int executionInstance;
-    [NonSerialized] private PropertyStore propertyStore;
+    [NonSerialized] private ScopeNode scopeRoot;
     private static int nextExecutionInstance;
 
     public GraphExecutionSource ExecutionSource => executionSource ??= new GraphExecutionSource();
@@ -149,7 +149,7 @@ where TTiming : Enum
     public void MarkValidated() => _validated = true;
 
     /// <summary>深層複製整套動作集（含 ActionGroups / Orphans / _validated 的 SerializeReference 多型樹）。Owner 建構期抄給實體用，免共用 SO 被 runtime 改動污染。</summary>
-    /// <remarks>沿用來源的驗證狀態與已完成的 runtime 結構檢查結果，不會替未驗證的圖補驗證。Unity Object 引用仍共用，Property 值等執行狀態不複製。</remarks>
+    /// <remarks>沿用來源的驗證狀態與已完成的 runtime 結構檢查結果，不會替未驗證的圖補驗證。Unity Object 引用仍共用（含 Property 指定的值庫，所以複本與來源讀寫同一格）。</remarks>
     public LogicGraph<TTiming, TPack> DeepCopy()
     {
         var copy = GraphDeepCopy.Copy(this);
@@ -175,44 +175,6 @@ where TTiming : Enum
             || (_properties?.Count ?? 0) > 0;
     }
 
-    /// <summary>明確捨棄此圖實例及其 Asset 呼叫 scope 的所有 Property 目前值。</summary>
-    // 主動重設包含保留值；本次執行的暫存值另由 TriggerAction 的 finally 清除。
-    // 清的是 scope 裡的值而不是 store 本身，已經拿到 scope 的 TokenTable 才會一起回到未寫入狀態。
-    public void InitializeProperties() => propertyStore?.Initialize();
-
-    /// <summary>記下此圖實例與其資產呼叫 scope 目前的 Property 值，供之後 <see cref="RestoreProperties"/> 還原（例如試算後復原）。</summary>
-    /// <remarks>值以深層複製保存，Unity 物件引用沿用。在沒有執行進行中時呼叫；單次執行的暫存值不在快照內。</remarks>
-    public LogicGraphPropertySnapshot CaptureProperties() => new LogicGraphPropertySnapshot(this, propertyStore?.Capture());
-
-    /// <summary>把 Property 值還原到 <see cref="CaptureProperties"/> 當時；之後才寫入的值退回未寫入。只接受本圖實例的快照，同一份可重複還原。</summary>
-    public void RestoreProperties(LogicGraphPropertySnapshot snapshot)
-    {
-        if (snapshot == null) throw new ArgumentNullException(nameof(snapshot));
-        if (!ReferenceEquals(snapshot.Owner, this)) throw new ArgumentException("快照不屬於這個圖實例。", nameof(snapshot));
-        propertyStore?.Restore(snapshot.Values);
-    }
-
-    /// <summary>
-    /// 從圖外以（族, 名稱）寫入本圖變數庫；查無或值型別不符時回 false。
-    /// 未保留的值交給下一次 TriggerAction，該次結束後清除；不修改正在執行的暫存值。
-    /// 只寫圖實例的 root scope，Asset 呼叫位置各自的 Property 不受影響。
-    /// </summary>
-    public bool WriteProperty(Type family, string name, object value)
-    {
-        if (family == null || string.IsNullOrEmpty(name)) return false;
-        GraphProperty target = null;
-        foreach (GraphProperty property in Properties)
-        {
-            if (property == null || property.FamilyType != family || !string.Equals(property.Name, name, StringComparison.Ordinal)) continue;
-            target = property;
-            break;
-        }
-        Type type = target?.ResultType;
-        if (type == null) return false;
-        if (value == null ? type.IsValueType : !type.IsInstanceOfType(value)) return false;
-        return (propertyStore ??= new PropertyStore()).Root(Properties).Write(target, value);
-    }
-
     private bool EnsureRuntimeValidation()
     {
         if (!runtimeValidationChecked)
@@ -224,9 +186,7 @@ where TTiming : Enum
     }
 
     /// <summary>建立本圖的具名求值表。首次使用檢查實際圖內容，失敗回空表；獨立查詢不建立時機執行觀察 session。</summary>
-    public TokenTable<TPack> CreateTokenTable() => CreateTokenTable(false);
-
-    private TokenTable<TPack> CreateTokenTable(bool consumeExternalWrites)
+    public TokenTable<TPack> CreateTokenTable()
     {
         if (!EnsureRuntimeValidation())
         {
@@ -238,7 +198,7 @@ where TTiming : Enum
             return new TokenTable<TPack>();
         }
 
-        var table = new TokenTable<TPack> { Properties = (propertyStore ??= new PropertyStore()).Root(Properties).BeginExecution(consumeExternalWrites) };
+        var table = new TokenTable<TPack> { Scope = scopeRoot ??= new ScopeNode() };
         foreach (var endpoint in Tokens) table.Register(endpoint);
         return table;
     }
@@ -314,7 +274,7 @@ where TTiming : Enum
         cancellationToken.ThrowIfCancellationRequested();
         if (!EnsureRuntimeValidation())
             throw new InvalidOperationException($"[LogicGraph] {executionName ?? timing.ToString()} 圖內容不合法，拒絕執行：{runtimeValidationError}");
-        var tokens = CreateTokenTable(true);
+        var tokens = CreateTokenTable();
         var actions = GetActions(timing);
         tokens.ExecutionCancellation = cancellationToken;
         GraphExecutionSession execution = null;
@@ -340,7 +300,6 @@ where TTiming : Enum
         catch (Exception) { execution?.Fail(); throw; }
         finally
         {
-            tokens.Properties?.EndExecution();
             if (execution != null)
             {
                 execution.Dispose();
@@ -354,19 +313,6 @@ where TTiming : Enum
     {
         if (activeExecutions == null) return;
         foreach (var execution in activeExecutions.ToArray()) execution.Cancel();
-    }
-}
-
-/// <summary><see cref="LogicGraph{TTiming, TPack}.CaptureProperties"/> 的不透明結果；只能交回同一個圖實例還原。</summary>
-public sealed class LogicGraphPropertySnapshot
-{
-    internal readonly object Owner;
-    internal readonly PropertyScope.Snapshot Values;
-
-    internal LogicGraphPropertySnapshot(object owner, PropertyScope.Snapshot values)
-    {
-        Owner = owner;
-        Values = values;
     }
 }
 

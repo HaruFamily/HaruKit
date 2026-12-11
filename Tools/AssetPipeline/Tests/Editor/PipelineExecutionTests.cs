@@ -337,6 +337,8 @@ namespace HaruFamily.Tools.AssetPipeline.Tests
         private AssetPipeline pipeline;
         private ActionGroup root;
 
+        private GraphStore store;
+
         [SetUp]
         public void SetUp()
         {
@@ -345,6 +347,7 @@ namespace HaruFamily.Tools.AssetPipeline.Tests
             folder = "Assets/APTransactionTest_" + Guid.NewGuid().ToString("N");
             AssetDatabase.CreateFolder("Assets", Path.GetFileName(folder));
             pipeline = ScriptableObject.CreateInstance<AssetPipeline>();
+            store = ScriptableObject.CreateInstance<GraphStore>();
             root = (ActionGroup)((IGraphDocument)pipeline.graph).AddRoot(Graph.PipelineKey);
         }
 
@@ -352,6 +355,7 @@ namespace HaruFamily.Tools.AssetPipeline.Tests
         public void TearDown()
         {
             if (pipeline != null) Object.DestroyImmediate(pipeline);
+            if (store != null) Object.DestroyImmediate(store);
             if (!string.IsNullOrEmpty(folder)) AssetDatabase.DeleteAsset(folder);
         }
 
@@ -489,7 +493,7 @@ namespace HaruFamily.Tools.AssetPipeline.Tests
         public void FailureRestoresPropertyValueAndSharedListContents(bool previouslyWritten)
         {
             var initial = new List<Object> { pipeline };
-            var property = new GraphProperty("Objects", new ObjectListSlot()) { RetainValue = true };
+            var property = new GraphProperty("Objects", new ObjectListSlot()) { Store = store };
             ((ObjectListSlot)property.Slot).Default = initial;
             pipeline.graph.Properties.Add(property);
             var node = new GraphNode();
@@ -503,16 +507,16 @@ namespace HaruFamily.Tools.AssetPipeline.Tests
             var result = pipeline.RunPipeline();
 
             Assert.That(result.Transaction, Is.EqualTo(PipelineTransactionStatus.RolledBack));
-            Assert.That(property.CurrentValue, Is.SameAs(previouslyWritten ? previous : initial));
+            // 值庫整個回到執行前：內容相等，但不保證是同一個清單物件（快照以深層複製保存）。
             Assert.That(property.HasValue, Is.EqualTo(previouslyWritten));
-            Assert.That(initial, Is.EqualTo(new Object[] { pipeline }));
-            Assert.That(previous, Is.EqualTo(new Object[] { null, pipeline }));
+            Assert.That(property.CurrentValue, Is.EqualTo(previouslyWritten ? new Object[] { null, pipeline } : new Object[] { pipeline }));
+            Assert.That(initial, Is.EqualTo(new Object[] { pipeline }), "定義上的初始內容不被執行改動。");
         }
 
         [Test]
         public void RunCapturesPropertySnapshotWithoutKeepingTheLiveList()
         {
-            var property = new GraphProperty("Objects", new ObjectListSlot()) { RetainValue = true };
+            var property = new GraphProperty("Objects", new ObjectListSlot()) { Store = store };
             ((ObjectListSlot)property.Slot).Default = new List<Object>();
             pipeline.graph.Properties.Add(property);
             var node = new GraphNode();
@@ -532,7 +536,7 @@ namespace HaruFamily.Tools.AssetPipeline.Tests
         [Test]
         public void SequentialChildrenReadTheValueWrittenEarlierInTheSameRun()
         {
-            var property = new GraphProperty("Objects", new ObjectListSlot()) { RetainValue = true, InitialValueIsNull = true };
+            var property = new GraphProperty("Objects", new ObjectListSlot()) { Store = store, InitialValueIsNull = true };
             pipeline.graph.Properties.Add(property);
             var node = new GraphNode();
             node.SetProperty(property);
@@ -556,7 +560,7 @@ namespace HaruFamily.Tools.AssetPipeline.Tests
         [Test]
         public void LaterRunKeepsPropertyValueWhenNoActionWritesAgain()
         {
-            var property = new GraphProperty("Objects", new ObjectListSlot()) { RetainValue = true, InitialValueIsNull = true };
+            var property = new GraphProperty("Objects", new ObjectListSlot()) { Store = store, InitialValueIsNull = true };
             pipeline.graph.Properties.Add(property);
             var node = new GraphNode();
             node.SetProperty(property);
@@ -576,7 +580,7 @@ namespace HaruFamily.Tools.AssetPipeline.Tests
         public void LibraryPropertyIsRestoredOnFailureAndAppearsInTheSnapshot()
         {
             // 備份與結果只取圖層庫；節點沿用庫中的同一份定義。
-            var property = new GraphProperty("Objects", new ObjectListSlot()) { RetainValue = true, InitialValueIsNull = true };
+            var property = new GraphProperty("Objects", new ObjectListSlot()) { Store = store, InitialValueIsNull = true };
             pipeline.graph.Properties.Add(property);
             var node = new GraphNode();
             node.SetProperty(property);
@@ -597,7 +601,8 @@ namespace HaruFamily.Tools.AssetPipeline.Tests
             var failed = pipeline.RunPipeline();
 
             Assert.That(failed.Transaction, Is.EqualTo(PipelineTransactionStatus.RolledBack));
-            Assert.That(property.CurrentValue, Is.SameAs(written));
+            Assert.That(property.HasValue, Is.True);
+            Assert.That(property.CurrentValue, Is.EqualTo(new Object[] { pipeline }));
         }
 
         [Test]

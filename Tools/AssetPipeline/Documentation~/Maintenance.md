@@ -76,8 +76,9 @@ AP 是 **Editor-only、同步執行**的資產處理管線框架。一個 `Asset
 
 - `Graph` 實作 `IPropertyOwner`，所有 Property 定義只存在圖層庫中，跟著工作副本、存檔與 Undo 走。
 - 寫入端宣告 `PropertySlot<TResult, TSlot>`（例如 `PropertySlot<List<Object>, ObjectListSlot>`），呼叫 `Write(value)` **只替換目前值**，不追加、不合併、不複製。沒接、停用或族不符時回 false 且不寫入。
-- 一般輸入 Slot 直接讀 Property 目前值；未寫入回定義初始內容，參考型別可明確指定 null。讀取不執行 Action；寫入按引用保存，未保留的初始內容取執行期副本。
-- **目前值不序列化**：RetainValue 開啟時於同一個 Editor session 內跨次保留；關閉時執行前初始化、執行結束取得結果快照後清除，初始內容按次深複製；Domain Reload 或重新載入圖之後回到未寫入狀態。
+- 一般輸入 Slot 直接讀 Property 目前值；未寫入回定義初始內容的副本（落地在值庫），參考型別可明確指定 null。讀取不執行 Action；寫入按引用保存。
+- **值存在 Property 指定的值庫（`GraphStore`）**，以（族, Key）為鍵，只留在記憶體：同一個 Editor session 內跨次執行保留，Domain Reload 後回到未寫入。沒指定值庫時驗證報 `assetpipeline.property.store-missing`，寫入回 false。
+- **失敗回復以值庫為單位**：執行前對圖用到的每個值庫 `Capture()`，失敗或部分完成時 `Restore()`，整個值庫回到執行前（內容相等，但清單等參考型別是新的物件，不保留執行前的物件身分）。成功時值留在值庫，下一次執行讀得到；要每次從頭開始，就在管線開頭放一個寫入初始值的動作。
 
 ### 4.4 交易與結果
 

@@ -34,7 +34,6 @@ LogicGraph 是**依時機分派、非同步執行**的 Action／Formula 圖框�
 | `Runtime/Action/` | `ActionBase<TPack>`、`ActionAssetBase<TPack>`、`ActionSlot<TPack>`、`PropertySlot<TResult, TSlot>`／`SetPropertySlot<TResult, TSlot>` |
 | `Runtime/Formula/` | `FormulaBase<TResult, TPack>`、`FormulaAsset<TResult, TInput, TPack>`、`FormulaSlot<TResult, TFormula, TToken, TAsset, TPack>` |
 | `Runtime/Token/` | `FormulaToken<TResult, TInput, TPack>`、`TokenTable<TPack>`（具名求值、資產參數 scope、取消與觀察） |
-| `Runtime/Property/` | `PropertyStore`（Property 目前值的執行期儲存，internal） |
 | `Editor/` | `LogicGraphEditor`（正式入口與驗證）、`LogicGraphDrawer`（Inspector 卡片）、`LogicGraphAutoVerifySweep`、`FormulaKindScaffolder` |
 | `Editor/Tests/` | `GraphDeepCopyTests`、`LogicGraphExecutionTests`、`LogicGraphValidationTests`、`LogicGraphUsageTests` |
 
@@ -102,25 +101,19 @@ Editor 編譯時，ActionAssetBase 與 FormulaAssetBase 提供 GraphKit 的 IEdi
 
 ### 3.5 Property
 
-**定位**：Property 是「圖實例自己的、具名且有型別的儲存格」。它存在的理由是下面三種用途；評估要不要改動或移除它時，三種都要考慮：
+**定位**：Property 是「具名且有型別的儲存定義」，值存在它指定的 GraphKit 值庫資產 `GraphStore` 裡，以（族, Key）為鍵（Key 留空＝沿用名稱）。值只留在記憶體。三種用途：
 
 1. **同一張圖裡傳值**：前面的動作寫入，後面的動作或公式讀取（含跨時機）。
-2. **圖實例的記憶**：RetainValue 開啟時跨次觸發保留，直到 `InitializeProperties()`；試算用 `CaptureProperties()`／`RestoreProperties()` 復原。
-3. **圖外送值進來（收件匣）**：圖外的程式或另一張圖的動作以 `WriteProperty(family, name, value)` 寫入，本圖下一次觸發時讀到；未保留的值用完那一次就清除。收什麼由圖的作者在變數庫定義，不必改 Pack 型別。Token 的資產參數是「呼叫當下由被呼叫端取值」，Pack 是程式固定的型別，共用資產是所有實例共用一份，三者都不能取代這一項。
+2. **記憶**：值留在值庫直到被清除（`GraphProperty.Initialize()` 清一格、`GraphStore.Clear()` 清整庫）；試算用 `store.Capture()`／`store.Restore(snapshot)` 復原。
+3. **圖與圖、圖與程式之間傳值**：A 圖寫、B 圖讀，只要兩邊的 Property 指定同一個值庫與同一個 Key；圖外程式直接 `store.Write<TSlot>(key, value)`。換一個值庫就換一組值。
 
-圖外寫入的名稱以 `usage.RequireProperty(family, name)` 宣告，名稱或族對不上在編輯期驗證報錯（`logicgraph.external-property.missing`／`family-mismatch`）；沒宣告時 `WriteProperty` 找不到定義只回 false。
-
-- 外部寫入不受保留設定限制。未保留的外部值暫存在圖實例，下一次 TriggerAction 在開始時接收並消耗；執行途中再收到的寫入留給下一次，當前執行不受影響。CreateTokenTable 的獨立查詢取得當時快照，不消耗待執行輸入；明確 InitializeProperties 一併清除待執行值。觸發前已取消或驗證失敗不消耗；已開始的執行在成功、失敗、取消後均清除自己的暫存值。
-
-- 所有定義只在圖／Asset 的 `Properties` 庫，節點只引用。scope 不為未登記引用隱式建值；驗證檢查庫歸屬。新定義 `RetainValue=false`，初始值可明確為 null；此旗標與保存時間獨立。
-
+- 所有定義只在圖／Asset 的 `Properties` 庫，節點只引用；驗證檢查庫歸屬，並對沒指定值庫的定義報 `logicgraph.property.store-missing`。沒有值庫時求值回 default（警告一次）、寫入回 false。
 - Action 以 `PropertySlot<TResult, TSlot>` 宣告寫入端（例如 `PropertySlot<string, KeySlot>`），呼叫 `Write(value, tokens)` 替換目前值。欄位用一般內嵌序列化，**不要在封閉泛型欄位上加 `[SerializeReference]`**。泛型約束不會證明 TResult 與 TSlot 的結果型別一致，宣告時要自己配對。
-- 目前值存在非序列化的 `PropertyStore`：每個圖實例一個 root scope，資產呼叫依（資產 × 呼叫節點）建立子 scope。同一位置的保留值跨次沿用。RetainValue=false 時，每次 TriggerAction 使用獨立的暫存 scope；finally 在成功、失敗及取消時清空。CreateEvaluationScope 不延長暫存生命週期，結束後讀回初始值、寫入拒絕；獨立 CreateTokenTable 的暫存值隨表存活。
-- `InitializeProperties()` 主動清空保留值與活動表的暫存值。 `InvalidateValidation()` 只影響編輯與驗證狀態。`DeepCopy()` 不複製執行狀態，複本從未寫入開始。
-- `CaptureProperties()`／`RestoreProperties(snapshot)` 記下與還原圖實例（含資產呼叫 scope）的 Property 值，供試算後復原：值以深層複製保存，快照之後才出現的 scope 與寫入退回未寫入；快照只能交回同一個圖實例，可重複還原。在沒有執行進行中時使用，單次執行的暫存 scope 不在快照內。
-- 圖外要改目前值時呼叫 `LogicGraph.WriteProperty(family, name, value)`：以（族, 名稱）找變數庫定義，RetainValue 不限制寫入，值須可指派給結果型別，只寫 root scope，失敗回 false。`GraphProperty.SetValue` 只改定義物件上的值，LogicGraph 執行期不讀它。
+- **沒有「每個圖實例各一份」了**：`DeepCopy()` 的複本、同一份資產的各個呼叫位置，都沿用定義上的值庫與 Key，讀寫同一格。要分開就給不同的值庫或不同的 Key。`InvalidateValidation()` 只影響編輯與驗證狀態，不動值。
+- 值庫裡的值型別不符（圖外寫錯型別）時，讀取端回 default 並警告一次；值庫本身不檢查型別。
 - 讀取 Property 只取目前值，不執行寫入它的 Action；寫入端不是求值依賴。
-- `TokenTable.ScopeIdentity` 為 Property scope 的不透明 runtime 身分；同一圖跨次執行及 CreateEvaluationScope 沿用，同資產不同呼叫節點各自獨立。無 Property scope 的手建表有自身身分，延後表沿用該身分；不可序列化此值或把它當作資產 ID。
+- `TokenTable.ScopeIdentity` 是圖實例／資產呼叫位置的不透明 runtime 身分（`ScopeNode`）：同一圖跨次執行及 CreateEvaluationScope 沿用，同資產不同呼叫節點各自獨立。它和 Property 的值已無關係。手建表有自身身分，延後表沿用該身分；不可序列化此值或把它當作資產 ID。
+- 已移除（2026-12-11）：`PropertyStore`、`RetainValue`、`InitializeProperties`、`WriteProperty`、`CaptureProperties`／`RestoreProperties`、`usage.RequireProperty`。
 
 ## 4. 硬規則
 
@@ -142,7 +135,6 @@ Editor 編譯時，ActionAssetBase 與 FormulaAssetBase 提供 GraphKit 的 IEdi
 3. 需要限制時機或加領域驗證時，Owner 實作 `ILogicGraphUsage<TTiming, TPack>`（`ConfigureGraph` 包在 `#if UNITY_EDITOR`）：
    - `AllowTimings`：null＝全部，空集合＝一個都不允許；同時影響建立選單與驗證。
    - `RequireToken(s)`：宣告圖外會用名字查詢的 Token。
-   - `RequireProperty(family, name)`：宣告圖外會用 `WriteProperty` 寫入的 Property。
    - `AddValidation((graph, report) => ...)`：用 `report.Error(code, message, fieldPath)`／`Warning` 回報。
 4. 執行時用 `definition.graph.DeepCopy()` 建立 runtime 副本，再 `await copy.TriggerAction(timing, pack, cancellationToken, name)`；結果必須當場確定時改用 `copy.TriggerActionImmediate(timing, pack, name)`。
 5. 執行對象釋放時呼叫該副本的 `CancelObservedExecutions()`；取消會傳到 await 的呼叫端，呼叫端要自己收尾。

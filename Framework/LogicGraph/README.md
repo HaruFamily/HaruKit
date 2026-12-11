@@ -76,7 +76,7 @@ https://github.com/HaruFamily/HaruKit.git?path=/Framework/LogicGraph
 | 新增副作用 | `ActionBase<TPack>.OnExecute` | Pack、子 Slot、取消 |
 | 在既有族加一種計算 | 該族的 Formula 基底與 `OnEvaluate` | 結果型別與子 Slot |
 | 新增公式族 | Formula／FormulaAsset／Slot；`HaruFamily/LogicGraph/Add Formula Type` | 族身分是具體 Slot 型別，不只是結果型別 |
-| 讓動作寫出值給後面讀 | `PropertySlot<TResult, TSlot>.Write(value, tokens)` | 只替換目前值；只有 `InitializeProperties()` 會清空 |
+| 讓動作寫出值給後面讀 | `PropertySlot<TResult, TSlot>.Write(value, tokens)` | 只替換目前值；值存在 Property 指定的值庫，要先指定值庫 |
 | 把圖接進遊戲 | [完整範例](#完整範例) | Owner、驗證、runtime 副本、觸發 |
 | 限制時機或加領域驗證 | `ILogicGraphUsage<TTiming, TPack>` | [可選的使用規則](#從一個欄位開始) |
 | 自訂值型別的輸入框 | GraphKit 的 `HGValueDrawer<T>` | Editor-only drawer 與明確的 Tool context |
@@ -289,7 +289,6 @@ public sealed class RestrictedSkillDefinition : ScriptableObject,
 
 - `AllowTimings` 同時控制建立選單與驗證。null 表示全部，空集合表示一個都不允許。
 - `RequireToken`／`RequireTokens` 宣告圖外會用名字查詢的 Token。
-- `RequireProperty(family, name)` 宣告圖外會用 `WriteProperty` 寫入的 Property；名稱或族對不上時驗證報錯。
 - 自訂檢查用 `usage.AddValidation((graph, report) => ...)`，以 `report.Error(code, message, fieldPath)` 或 `report.Warning(...)` 回報。callback 收到的是正在驗證的文件（可能是工作副本）。
 - 設定與驗證**不可修改** Owner、圖或資產；它們每次查詢時重新評估，不序列化進圖。
 
@@ -297,7 +296,7 @@ public sealed class RestrictedSkillDefinition : ScriptableObject,
 
 ### Property
 
-Property 是圖實例自己的具名儲存格，有三種用途：同一張圖裡前面寫後面讀；RetainValue 開啟時當作跨次觸發的記憶；以及讓圖外（程式或另一張圖的動作）用 `graph.WriteProperty(typeof(MyIntSlot), "Damage", 5)` 把值送進來，給下一次觸發使用。
+Property 是圖裡的具名儲存定義，值存在它指定的值庫資產（`GraphStore`，Project 視窗右鍵 `Create/HaruFamily/Graph Store`）裡，以（族, Key）為鍵，Key 留空就是 Property 的名稱。用途：同一張圖裡前面寫後面讀；當作跨次觸發的記憶；以及圖與圖、圖與程式之間傳值——兩邊指定同一個值庫與 Key 就是同一格，圖外程式用 `store.Write<MyIntSlot>("Damage", 5)` 直接寫。
 
 ```csharp
 [Serializable]
@@ -314,10 +313,10 @@ public sealed class RememberTarget : ActionBase<MyContext>
 }
 ```
 
-- `MyKeySlot` 代表你專案中結果為 `string` 的 Slot 族。`Write` 回傳是否真的寫入；沒接 Property、節點停用或族不符時回 false。
-- 讀取端的一般 Slot 直接接 Property 節點，取得目前值；未寫入的一般 Property 回 `default(T)`，ProtoProperty 回它設定的初始內容。
-- 目前值不序列化。每個圖實例一個儲存範圍，資產呼叫依呼叫位置分開保存；同一位置再次執行會沿用舊值。
-- 只有 `InitializeProperties()` 會清空目前值；`InvalidateValidation()` 不會。`DeepCopy()` 的複本從未寫入開始。
+- `MyKeySlot` 代表你專案中結果為 `string` 的 Slot 族。`Write` 回傳是否真的寫入；沒接 Property、節點停用、族不符或沒指定值庫時回 false。
+- 讀取端的一般 Slot 直接接 Property 節點，取得目前值；未寫入時回定義的初始內容（值庫裡的副本）。沒指定值庫的 Property 讀到 default、寫入回 false，驗證會報錯。
+- 目前值只留在記憶體，不寫進資產檔。圖的複本與資產的各個呼叫位置都讀寫值庫裡的同一格；要分開就指定不同的值庫或 Key。
+- 清除用 `property.Initialize()`（一格）或 `store.Clear()`（整庫）；試算後復原用 `store.Capture()`／`store.Restore(snapshot)`。`InvalidateValidation()` 不動值。
 
 ### 執行觀察
 

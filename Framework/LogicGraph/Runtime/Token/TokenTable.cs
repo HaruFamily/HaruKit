@@ -19,21 +19,21 @@ public class TokenTable<TPack>
     internal GraphExecutionSession Execution;
     internal string ExecutionScope = "";
     internal CancellationToken ExecutionCancellation;
-    internal PropertyScope Properties;
+    internal ScopeNode Scope;
 
     /// <summary>本次執行鏈的合作式取消；節點內的非同步工作應沿用此 token。</summary>
     public CancellationToken CancellationToken => ExecutionCancellation;
     private object scopeIdentity = new();
-    /// <summary>圖實例／資產呼叫位置的執行期身分；跨次執行沿用 Property scope，不作為持久化鍵。</summary>
-    public object ScopeIdentity => Properties?.Identity ?? scopeIdentity;
+    /// <summary>圖實例／資產呼叫位置的執行期身分；同一位置跨次執行相同，不作為持久化鍵。</summary>
+    public object ScopeIdentity => (object)Scope ?? scopeIdentity;
 
-    /// <summary>建立獨立求值表，保留 Token／binding 與目前 Property scope；不沿用執行觀察、取消或循環中的狀態。</summary>
+    /// <summary>建立獨立求值表，保留 Token／binding 與執行期身分；不沿用執行觀察、取消或循環中的狀態。</summary>
     public TokenTable<TPack> CreateEvaluationScope(CancellationToken cancellationToken = default)
     {
         var table = new TokenTable<TPack>
         {
             ExecutionCancellation = cancellationToken,
-            Properties = Properties,
+            Scope = Scope,
             scopeIdentity = ScopeIdentity,
             _caller = _caller?.CreateEvaluationScope(cancellationToken),
         };
@@ -72,7 +72,7 @@ public class TokenTable<TPack>
             Execution = caller?.Execution,
             ExecutionCancellation = caller?.ExecutionCancellation ?? default,
             ExecutionScope = "asset:" + asset.GetInstanceID(),
-            Properties = caller?.Properties?.Asset(asset, callerNode, (asset as IPropertyOwner)?.Properties),
+            Scope = caller?.Scope?.Child(asset, callerNode),
         };
         if (asset is IGraphAsset graphAsset) table.Execution?.RegisterScope(table.ExecutionScope, graphAsset.Root);
         if (asset is ITokenOwner owner && owner.Tokens != null)
@@ -172,6 +172,20 @@ public class TokenTable<TPack>
         {
             _inFlight.Remove(ck);
         }
+    }
+}
+
+/// <summary>圖實例與其資產呼叫位置的執行期身分：同一張圖實例、同一個（資產, 呼叫節點）每次執行拿到同一個物件。</summary>
+internal sealed class ScopeNode
+{
+    private Dictionary<(ScriptableObject asset, GraphNode caller), ScopeNode> children;
+
+    internal ScopeNode Child(ScriptableObject asset, GraphNode caller)
+    {
+        children ??= new Dictionary<(ScriptableObject asset, GraphNode caller), ScopeNode>();
+        var key = (asset, caller);
+        if (!children.TryGetValue(key, out ScopeNode child)) children.Add(key, child = new ScopeNode());
+        return child;
     }
 }
 

@@ -11,7 +11,7 @@ public class PropertySlot<TResult, TSlot> : SetPropertySlot<TResult, TSlot>
 {
 }
 
-/// <summary>LogicGraph Action 的型別化 Property 寫入端；值存 runtime scope，不寫回圖定義。</summary>
+/// <summary>LogicGraph Action 的型別化 Property 寫入端；值寫進該 Property 指定的值庫，不寫回圖定義。</summary>
 [Serializable]
 public abstract class SetPropertySlot<TResult, TSlot> : PropertySlotBase where TSlot : FormulaSlotBase
 {
@@ -27,7 +27,7 @@ public abstract class SetPropertySlot<TResult, TSlot> : PropertySlotBase where T
         // 未選輸出是合法設定：動作照常執行，只略過保存結果。
         if (node == null) return true;
         GraphProperty property = node?.Kind == NodeKind.Property && !node.Disabled ? node.Property : null;
-        return AcceptsProperty(property) && tokens?.Properties?.Write(property, value) == true;
+        return AcceptsProperty(property) && property.SetValue(value);
     }
 }
 }

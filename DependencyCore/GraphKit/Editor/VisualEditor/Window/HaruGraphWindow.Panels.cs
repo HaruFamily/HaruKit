@@ -321,7 +321,8 @@ public partial class HaruGraphWindow
         MoveInitialItem = MovePropertyInitialItem,
         AddInitialValue = AddPropertyInitialValue,
         SetInitialItem = SetPropertyInitialItem,
-        SetRetainValue = SetPropertyRetainValue,
+        SetStore = SetPropertyStore,
+        SetKey = SetPropertyKey,
     };
 
     private void UsePropertySlotInitialValue(GraphProperty property)
@@ -332,11 +333,23 @@ public partial class HaruGraphWindow
         MarkGraphChanged();
     }
 
-    private void SetPropertyRetainValue(GraphProperty property, bool retain)
+    private void SetPropertyStore(GraphProperty property, GraphStore store)
     {
-        if (property == null || property.RetainValue == retain) return;
+        if (property == null || property.Store == store) return;
         BreakUndoMerge();
-        property.RetainValue = retain;
+        property.Store = store;
+        MarkGraphChanged();
+        BreakUndoMerge();
+    }
+
+    private void SetPropertyKey(GraphProperty property, string key)
+    {
+        if (property == null) return;
+        string before = property.HasExplicitKey ? property.Key : null;
+        string after = string.IsNullOrWhiteSpace(key) ? null : key.Trim();
+        if (string.Equals(before, after, StringComparison.Ordinal)) return;
+        BreakUndoMerge();
+        property.Key = after;
         MarkGraphChanged();
         BreakUndoMerge();
     }
@@ -426,6 +439,9 @@ public partial class HaruGraphWindow
             ShowNotification(new GUIContent(error));
             return null;
         }
+        // 同一張圖的值多半放同一個值庫：新定義先沿用庫裡最後一個已指定的，少拖一次。
+        for (int i = scope.Count - 1; i >= 0 && property.Store == null; i--)
+            if (scope[i] != null && scope[i] != property && scope[i].Store != null) property.Store = scope[i].Store;
         MarkGraphChanged();
         return property;
     }
