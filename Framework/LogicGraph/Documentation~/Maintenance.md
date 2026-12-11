@@ -38,7 +38,7 @@ LogicGraph 是**依時機分派、非同步執行**的 Action／Formula 圖框�
 | `Editor/` | `LogicGraphEditor`（正式入口與驗證）、`LogicGraphDrawer`（Inspector 卡片）、`LogicGraphAutoVerifySweep`、`FormulaKindScaffolder` |
 | `Editor/Tests/` | `GraphDeepCopyTests`、`LogicGraphExecutionTests`、`LogicGraphValidationTests`、`LogicGraphUsageTests` |
 
-`LogicGraph.Editor.cs` 提供共用結構驗證與 Editor 診斷入口，位於 Runtime 組件；僅 Owner Usage 探索受 `UNITY_EDITOR` 限制。`TryValidate(out error)` 在 Player 也可使用，唯讀檢查當下結構，不要求或修改已儲存驗證旗標。
+`LogicGraph.Editor.cs` 提供共用結構驗證與 Editor 診斷入口，位於 Runtime 組件；Owner Usage 探索與 `IGraphDocumentValidation` 的 Owner 驗證入口（`CollectDiagnostics(Object)`、`Verify(Object)`，GraphKit 只在編輯器宣告）受 `UNITY_EDITOR` 限制；領域驗證（`IGraphDomainDiagnostics`）同樣只在編輯器執行，Player 的 `TryValidate` 只做共用結構檢查。`TryValidate(out error)` 在 Player 也可使用，唯讀檢查當下結構，不要求或修改已儲存驗證旗標。
 
 ## 3. 核心模型
 
