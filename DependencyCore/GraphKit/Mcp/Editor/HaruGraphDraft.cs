@@ -149,8 +149,10 @@ public static partial class HaruGraphDraft
         public int? option_index { get; set; }
         [ToolParameter("Contiguous range length 1..4096 for flow_transfer/flow_wrap; desired count for one HGSpinner choice in set_field_count, respecting declared CountMin/CountMax while other values retain order and counts.", Required = false)]
         public int? count { get; set; }
-        [ToolParameter("Property retention; configure_property can also set supported initial value via value.", Required = false)]
-        public bool? retain_value { get; set; }
+        [ToolParameter("configure_property: project path of the GraphStore asset that holds this Property's value; empty string clears. Values live in the store under (family, key); the same store and key are shared across graphs.", Required = false)]
+        public string store_path { get; set; }
+        [ToolParameter("configure_property: key inside the store; empty string uses the Property name. configure_property can also set supported initial value via value.", Required = false)]
+        public string store_key { get; set; }
         [ToolParameter("Zero-based offset for endpoints/history/validate.", Required = false)]
         public int offset { get; set; }
         [ToolParameter("Page size 1..100 for endpoints/history/validate, default 25; validate caps each page at 20.", Required = false)]

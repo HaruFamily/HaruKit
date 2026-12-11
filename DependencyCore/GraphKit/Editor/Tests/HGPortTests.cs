@@ -125,7 +125,47 @@ public class HGPortTests
         var property = model.CreateProperty(library, typeof(TestFormulaSlot), out var error);
         Assert.That(error, Is.Null);
         Assert.That(library, Is.EqualTo(new[] { property }));
-        Assert.That(property.RetainValue, Is.False);
+        Assert.That(property.Store, Is.Null, "新定義還沒有值庫，由使用者指定。");
+        Assert.That(property.Key, Is.EqualTo(property.Name), "沒有另外指定 Key 時沿用名稱。");
+    }
+
+    [Test]
+    public void GraphStoreKeepsValuesByFamilyAndKeyAndRestoresSnapshots()
+    {
+        var store = UnityEngine.ScriptableObject.CreateInstance<GraphStore>();
+        var other = UnityEngine.ScriptableObject.CreateInstance<GraphStore>();
+        try
+        {
+            var initial = new List<int> { 1 };
+            var landed = (List<int>)store.Read(typeof(TestFormulaSlot), "A", initial);
+            Assert.That(landed, Is.EqualTo(initial).And.Not.SameAs(initial), "未寫入時讀到初始內容的副本。");
+            Assert.That(store.Read(typeof(TestFormulaSlot), "A", initial), Is.SameAs(landed), "副本落地後讀到同一份。");
+            Assert.That(store.IsWritten(typeof(TestFormulaSlot), "A"), Is.False, "讀取不算寫入。");
+
+            store.Write<TestFormulaSlot>("A", 5);
+            store.Write<TestFormulaSlotB>("A", 6);
+            Assert.That(store.TryRead<TestFormulaSlot>("A", out object a) && (int)a == 5, Is.True);
+            Assert.That(store.TryRead<TestFormulaSlotB>("A", out object b) && (int)b == 6, Is.True, "同一個 Key、不同族是不同格。");
+            Assert.That(other.TryRead<TestFormulaSlot>("A", out _), Is.False, "另一個值庫是另一組值。");
+
+            GraphStoreSnapshot snapshot = store.Capture();
+            store.Write<TestFormulaSlot>("A", 9);
+            store.Write<TestFormulaSlot>("New", 1);
+            store.Restore(snapshot);
+            Assert.That(store.TryRead<TestFormulaSlot>("A", out a) && (int)a == 5, Is.True);
+            Assert.That(store.TryRead<TestFormulaSlot>("New", out _), Is.False, "快照之後才出現的格子要移除。");
+            Assert.Throws<System.ArgumentException>(() => other.Restore(snapshot));
+
+            Assert.That(store.Remove(typeof(TestFormulaSlot), "A"), Is.True);
+            Assert.That(store.TryRead<TestFormulaSlot>("A", out _), Is.False);
+            store.Clear();
+            Assert.That(store.TryRead<TestFormulaSlotB>("A", out _), Is.False);
+        }
+        finally
+        {
+            UnityEngine.Object.DestroyImmediate(store);
+            UnityEngine.Object.DestroyImmediate(other);
+        }
     }
 
     [Test]
@@ -170,7 +210,8 @@ public class HGPortTests
     [Test]
     public void ExtractedAssetCopiesDefinitionsOnceAndPreservesInputAndOriginalLibrary()
     {
-        var original = new GraphProperty("Shared", new TestFormulaSlot()) { RetainValue = true };
+        var store = UnityEngine.ScriptableObject.CreateInstance<GraphStore>();
+        var original = new GraphProperty("Shared", new TestFormulaSlot()) { Store = store, Key = "SharedKey" };
         original.EnsureId();
         var first = new GraphNode();
         var second = new GraphNode();
@@ -184,8 +225,13 @@ public class HGPortTests
         Assert.That(first.Property, Is.SameAs(library[0]).And.SameAs(second.Property));
         Assert.That(first.Property, Is.Not.SameAs(original));
         Assert.That(first.Property.Id, Is.Not.EqualTo(original.Id));
-        Assert.That(first.Property.RetainValue, Is.True);
-        Assert.That(original.Name, Is.EqualTo("Shared"));
+        try
+        {
+            Assert.That(first.Property.Store, Is.SameAs(store), "複製出的定義沿用值庫與 Key，仍指向同一格。");
+            Assert.That(first.Property.Key, Is.EqualTo("SharedKey"));
+            Assert.That(original.Name, Is.EqualTo("Shared"));
+        }
+        finally { UnityEngine.Object.DestroyImmediate(store); }
     }
 
     [Test]
@@ -305,8 +351,8 @@ public class HGPortTests
 
         Assert.That(firstError, Is.Null);
         Assert.That(secondError, Is.Null);
-        Assert.That(first.RetainValue, Is.False, "編輯器新建 Property 預設只在本次執行使用。");
-        Assert.That(new GraphProperty().RetainValue, Is.False);
+        Assert.That(first.HasExplicitKey, Is.False, "編輯器新建 Property 預設沿用名稱當 Key。");
+        Assert.That(new GraphProperty().IsBound, Is.False);
         string chip = HGReflect.SlotKindName(typeof(TestFormulaSlot));
         Assert.That(first.Name, Is.EqualTo(chip + "1"));
         Assert.That(second.Name, Is.EqualTo(chip + "2"), "不同族若 chip 名稱相同，仍須避開庫內重名。");

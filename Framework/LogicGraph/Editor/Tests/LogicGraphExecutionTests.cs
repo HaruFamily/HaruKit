@@ -13,6 +13,22 @@ public sealed class LogicGraphExecutionTests
     private enum Timing { Run }
     private sealed class Pack { public int Count; }
 
+    // 測試用值庫：Property 的值存在這裡，每個測試結束時銷毀。
+    private readonly List<GraphStore> stores = new();
+    private GraphStore NewStore()
+    {
+        var store = UnityEngine.ScriptableObject.CreateInstance<GraphStore>();
+        stores.Add(store);
+        return store;
+    }
+
+    [TearDown]
+    public void DestroyStores()
+    {
+        foreach (var store in stores) if (store != null) UnityEngine.Object.DestroyImmediate(store);
+        stores.Clear();
+    }
+
     private abstract class NativeObject : FormulaBase<object, Pack> { }
     [Serializable] private sealed class ObjectToken : FormulaToken<object, CompatibleObjectSlot, Pack> { }
     private sealed class ObjectAsset : FormulaAsset<object, CompatibleObjectSlot, Pack> { }
@@ -505,9 +521,10 @@ public sealed class LogicGraphExecutionTests
     }
 
     [Test]
-    public async Task PropertiesPersistPerRuntimeGraphUntilExplicitlyInitialized()
+    public async Task PropertiesLiveInTheirStoreUntilExplicitlyInitialized()
     {
-        var property = new GraphProperty("Count", new IntSlot(0)) { RetainValue = true };
+        var store = NewStore();
+        var property = new GraphProperty("Count", new IntSlot(0)) { Store = store };
         var graph = PropertyGraph(property, out _);
         var copy = graph.DeepCopy();
 
@@ -516,14 +533,48 @@ public sealed class LogicGraphExecutionTests
         await graph.TriggerAction(Timing.Run, first);
         Assert.That(first.Count, Is.EqualTo(3)); // 1 then 2
 
-        var isolated = new Pack();
-        await copy.TriggerAction(Timing.Run, isolated);
-        Assert.That(isolated.Count, Is.EqualTo(1));
+        // 複本沿用同一個值庫，所以接著同一格往下算。
+        var shared = new Pack();
+        await copy.TriggerAction(Timing.Run, shared);
+        Assert.That(shared.Count, Is.EqualTo(3));
 
-        graph.InitializeProperties();
+        property.Initialize();
         var reset = new Pack();
         await graph.TriggerAction(Timing.Run, reset);
         Assert.That(reset.Count, Is.EqualTo(1));
+
+        store.Clear();
+        var cleared = new Pack();
+        await graph.TriggerAction(Timing.Run, cleared);
+        Assert.That(cleared.Count, Is.EqualTo(1));
+    }
+
+    [Test]
+    public async Task SameKeyInAnotherStoreIsASeparateValue_AndSameStoreAndKeyIsShared()
+    {
+        var store = NewStore();
+        var a = PropertyGraph(new GraphProperty("Count", new IntSlot(0)) { Store = store }, out _);
+        var b = PropertyGraph(new GraphProperty("Renamed", new IntSlot(0)) { Store = store, Key = "Count" }, out _);
+        var other = PropertyGraph(new GraphProperty("Count", new IntSlot(0)) { Store = NewStore() }, out _);
+
+        await a.TriggerAction(Timing.Run, new Pack());
+        var second = new Pack();
+        await b.TriggerAction(Timing.Run, second);
+        Assert.That(second.Count, Is.EqualTo(2), "兩張圖指定同一個值庫、同一個 Key，就是同一格。");
+
+        var separate = new Pack();
+        await other.TriggerAction(Timing.Run, separate);
+        Assert.That(separate.Count, Is.EqualTo(1), "換一個值庫就是另一組值。");
+    }
+
+    [Test]
+    public async Task PropertyWithoutAStoreReadsItsInitialContentAndDropsWrites()
+    {
+        var property = new GraphProperty("Count", new IntSlot(5));
+        Assert.That(property.SetValue(9), Is.False);
+        Assert.That(PropertyTarget(property).Write(9, new TokenTable<Pack>()), Is.False);
+        Assert.That(property.CurrentValue, Is.EqualTo(5));
+        Assert.That(await PropertyInput(property).Evaluate(new Pack(), new TokenTable<Pack>()), Is.Zero, "沒有值庫時求值走保底，由驗證報錯。");
     }
 
     [Serializable]
@@ -537,117 +588,10 @@ public sealed class LogicGraphExecutionTests
         }
     }
 
-    [TestCase(false)]
-    [TestCase(true)]
-    public async Task ExecutionLocalPropertiesResetAndExpireWithTheRun(bool fail)
-    {
-        var property = new GraphProperty("Count", new IntSlot(0)) { RetainValue = false };
-        var graph = PropertyGraph(property, out _);
-        var capture = new CaptureEvaluationScope();
-        graph.ActionGroups[0].Actions.Add(Slot(new GraphNode(capture)));
-        if (fail) graph.ActionGroups[0].Actions.Add(Slot(new GraphNode(new Failing())));
-        Assert.That(graph.WriteProperty(typeof(IntSlot), "Count", 10), Is.True);
-
-        for (int i = 0; i < 2; i++)
-        {
-            var pack = new Pack();
-            if (fail) Assert.ThrowsAsync<InvalidOperationException>(async () => await graph.TriggerAction(Timing.Run, pack));
-            else await graph.TriggerAction(Timing.Run, pack);
-            Assert.That(pack.Count, Is.EqualTo(i == 0 ? 11 : 1));
-            Assert.That(await PropertyInput(property).Evaluate(pack, capture.Captured), Is.Zero);
-            Assert.That(capture.Captured.ScopeIdentity, Is.SameAs(graph.CreateTokenTable().ScopeIdentity));
-        }
-    }
-
-    [Test]
-    public async Task ExternalTemporaryWritesSurviveQueriesAndAreConsumedByOneRun()
-    {
-        var property = new GraphProperty("Count", new IntSlot(0));
-        var graph = PropertyGraph(property, out _);
-        Assert.That(graph.WriteProperty(typeof(IntSlot), "Count", "wrong"), Is.False);
-        Assert.That(graph.WriteProperty(typeof(IntSlot), "Missing", 7), Is.False);
-        Assert.That(graph.WriteProperty(typeof(IntSlot), "Count", null), Is.False);
-        Assert.That(graph.WriteProperty(typeof(IntSlot), "Count", 7), Is.True);
-        Assert.That(await PropertyInput(property).Evaluate(new Pack(), graph.CreateTokenTable()), Is.EqualTo(7));
-        Assert.That(await PropertyInput(property).Evaluate(new Pack(), graph.CreateTokenTable()), Is.EqualTo(7));
-        using var cancelled = new CancellationTokenSource();
-        cancelled.Cancel();
-        Assert.CatchAsync<OperationCanceledException>(async () =>
-            await graph.TriggerAction(Timing.Run, new Pack(), cancelled.Token));
-        var first = new Pack();
-        await graph.TriggerAction(Timing.Run, first);
-        Assert.That(first.Count, Is.EqualTo(8));
-        var second = new Pack();
-        await graph.TriggerAction(Timing.Run, second);
-        Assert.That(second.Count, Is.EqualTo(1));
-        Assert.That(graph.WriteProperty(typeof(IntSlot), "Count", 9), Is.True);
-        graph.InitializeProperties();
-        Assert.That(await PropertyInput(property).Evaluate(new Pack(), graph.CreateTokenTable()), Is.Zero);
-    }
-
-    [Test]
-    public async Task ExternalWriteDuringRunRemainsAvailableForTheNextRun()
-    {
-        var property = new GraphProperty("Count", new IntSlot(0));
-        var graph = PropertyGraph(property, out _);
-        var pause = new PauseFirstRun();
-        graph.ActionGroups[0].Actions.Insert(1, Slot(new GraphNode(pause)));
-        Assert.That(graph.WriteProperty(typeof(IntSlot), "Count", 4), Is.True);
-        var first = new Pack();
-        var running = graph.TriggerAction(Timing.Run, first).AsTask();
-        await pause.Started.Task;
-        try { Assert.That(graph.WriteProperty(typeof(IntSlot), "Count", 20), Is.True); }
-        finally { pause.Resume.TrySetResult(true); }
-        await running;
-        Assert.That(first.Count, Is.EqualTo(5));
-        var second = new Pack();
-        await graph.TriggerAction(Timing.Run, second);
-        Assert.That(second.Count, Is.EqualTo(21));
-        var third = new Pack();
-        await graph.TriggerAction(Timing.Run, third);
-        Assert.That(third.Count, Is.EqualTo(1));
-    }
-
-    [Serializable]
-    private sealed class PauseFirstRun : ActionBase<Pack>
-    {
-        [NonSerialized] public readonly TaskCompletionSource<bool> Started = new();
-        [NonSerialized] public readonly TaskCompletionSource<bool> Resume = new();
-        [NonSerialized] private bool entered;
-        protected override async UniTask OnExecute(Pack pack, TokenTable<Pack> tokens)
-        {
-            if (entered) return;
-            entered = true;
-            Started.TrySetResult(true);
-            await Resume.Task;
-        }
-    }
-
-    [Test]
-    public async Task CompletingAnotherRunDoesNotClearAnActiveRunsTemporaryProperty()
-    {
-        var property = new GraphProperty("Count", new IntSlot(0)) { RetainValue = false };
-        var graph = PropertyGraph(property, out _);
-        var pause = new PauseFirstRun();
-        graph.ActionGroups[0].Actions.Insert(1, Slot(new GraphNode(pause)));
-        var first = new Pack();
-        var running = graph.TriggerAction(Timing.Run, first).AsTask();
-        await pause.Started.Task;
-        try
-        {
-            var second = new Pack();
-            await graph.TriggerAction(Timing.Run, second);
-            Assert.That(second.Count, Is.EqualTo(1));
-        }
-        finally { pause.Resume.TrySetResult(true); }
-        await running;
-        Assert.That(first.Count, Is.EqualTo(1));
-    }
-
     [Test]
     public async Task DeferredScopeKeepsLivePropertiesButUsesTheNewCancellationToken()
     {
-        var property = new GraphProperty("Count", new IntSlot(0)) { RetainValue = true };
+        var property = new GraphProperty("Count", new IntSlot(0)) { Store = NewStore() };
         var graph = PropertyGraph(property, out _);
         var captured = new CaptureEvaluationScope();
         graph.ActionGroups[0].Actions.Add(Slot(new GraphNode(captured)));
@@ -673,7 +617,7 @@ public sealed class LogicGraphExecutionTests
     }
 
     [Test]
-    public async Task DeferredAssetScopeKeepsCallerBindingsAndItsOwnPropertyScope()
+    public async Task DeferredAssetScopeKeepsCallerBindingsAndItsOwnIdentity()
     {
         var asset = UnityEngine.ScriptableObject.CreateInstance<TestActionAsset>();
         try
@@ -681,10 +625,11 @@ public sealed class LogicGraphExecutionTests
             var captured = new CaptureEvaluationScope();
             asset.SetRoot(new GraphNode(captured));
             asset.Tokens.Add(GraphTestTokens.Create("Amount", new IntSlot(-1)));
-            var local = new GraphProperty("Local", new IntSlot(7)) { RetainValue = true };
+            var store = NewStore();
+            var local = new GraphProperty("Local", new IntSlot(7)) { Store = store };
             asset.Properties.Add(local);
             AssetGraphSchema.InvalidateCache();
-            var callerProperty = new GraphProperty("Caller", new IntSlot(10)) { RetainValue = true };
+            var callerProperty = new GraphProperty("Caller", new IntSlot(10)) { Store = store };
             Assert.That(callerProperty.InitialValue, Is.EqualTo(10));
             var graph = PropertyGraph(callerProperty, out _);
             var proxy = new GraphNode();
@@ -705,13 +650,13 @@ public sealed class LogicGraphExecutionTests
             Assert.That(captured.Captured.ScopeIdentity, Is.SameAs(saved.ScopeIdentity));
             Assert.That(await saved.CreateEvaluationScope().Resolve<int>(typeof(IntSlot), "Amount", new Pack()), Is.EqualTo(12));
             Assert.That(await PropertyInput(local).Evaluate(new Pack(), saved.CreateEvaluationScope()), Is.EqualTo(42));
-            Assert.That(await PropertyInput(local).Evaluate(new Pack(), graph.CreateTokenTable()), Is.Zero,
-                "資產庫定義不屬於呼叫端圖庫，不可在 root scope 隱式登記或讀取其初始值。");
+            Assert.That(await PropertyInput(local).Evaluate(new Pack(), graph.CreateTokenTable()), Is.EqualTo(42),
+                "值存在值庫裡，從哪張圖、哪個 scope 讀都是同一格。");
             graph.ActionGroups[0].Actions.Add(AssetSlot(asset));
             await graph.TriggerAction(Timing.Run, new Pack());
             Assert.That(captured.Captured.ScopeIdentity, Is.Not.SameAs(saved.ScopeIdentity), "同一資產的不同呼叫位置必須有獨立身分。");
-            Assert.That(await PropertyInput(local).Evaluate(new Pack(), captured.Captured), Is.EqualTo(7),
-                "新的資產呼叫位置仍能讀取自己庫定義的初始值。");
+            Assert.That(await PropertyInput(local).Evaluate(new Pack(), captured.Captured), Is.EqualTo(42),
+                "同一份資產的每個呼叫位置共用值庫裡的同一格。");
         }
         finally
         {
@@ -721,39 +666,40 @@ public sealed class LogicGraphExecutionTests
     }
 
     [Test]
-    public async Task RestorePropertiesReturnsRetainedValuesToTheCapturedState()
+    public async Task StoreSnapshotReturnsValuesToTheCapturedState()
     {
-        var property = new GraphProperty("Count", new IntSlot(0)) { RetainValue = true };
+        var store = NewStore();
+        var property = new GraphProperty("Count", new IntSlot(0)) { Store = store };
         var graph = PropertyGraph(property, out _);
 
         // 還沒有任何值時的快照：還原等於回到未寫入。
-        var empty = graph.CaptureProperties();
+        var empty = store.Capture();
         var first = new Pack();
         await graph.TriggerAction(Timing.Run, first);
         Assert.That(first.Count, Is.EqualTo(1));
 
-        var afterOne = graph.CaptureProperties();
+        var afterOne = store.Capture();
         await graph.TriggerAction(Timing.Run, new Pack());
         await graph.TriggerAction(Timing.Run, new Pack());
 
-        graph.RestoreProperties(afterOne);
+        store.Restore(afterOne);
         var next = new Pack();
         await graph.TriggerAction(Timing.Run, next);
         Assert.That(next.Count, Is.EqualTo(2), "還原後從快照當時的 1 接著算。");
 
         // 同一份快照可以重複還原。
-        graph.RestoreProperties(afterOne);
+        store.Restore(afterOne);
         var again = new Pack();
         await graph.TriggerAction(Timing.Run, again);
         Assert.That(again.Count, Is.EqualTo(2));
 
-        graph.RestoreProperties(empty);
+        store.Restore(empty);
         var fresh = new Pack();
         await graph.TriggerAction(Timing.Run, fresh);
         Assert.That(fresh.Count, Is.EqualTo(1), "快照當時還沒寫入，還原後回到初始內容。");
 
-        Assert.Throws<ArgumentException>(() => graph.DeepCopy().RestoreProperties(afterOne), "只接受本圖實例的快照。");
-        Assert.Throws<ArgumentNullException>(() => graph.RestoreProperties(null));
+        Assert.Throws<ArgumentException>(() => NewStore().Restore(afterOne), "只接受本值庫的快照。");
+        Assert.Throws<ArgumentNullException>(() => store.Restore(null));
     }
 
     [Test]
@@ -814,7 +760,7 @@ public sealed class LogicGraphExecutionTests
     [Test]
     public async Task EditingTheGraphDoesNotResetPropertiesThatOnlyExplicitInitializationClears()
     {
-        var property = new GraphProperty("Count", new IntSlot(0)) { RetainValue = true };
+        var property = new GraphProperty("Count", new IntSlot(0)) { Store = NewStore() };
         var graph = PropertyGraph(property, out _);
 
         var first = new Pack();
@@ -832,11 +778,12 @@ public sealed class LogicGraphExecutionTests
     [Test]
     public async Task PropertiesAddedAfterTheFirstRunGetTheirOwnStorageInsteadOfDroppingWrites()
     {
-        var graph = PropertyGraph(new GraphProperty("Count", new IntSlot(0)) { RetainValue = true }, out _);
+        var store = NewStore();
+        var graph = PropertyGraph(new GraphProperty("Count", new IntSlot(0)) { Store = store }, out _);
         await graph.TriggerAction(Timing.Run, new Pack());
 
-        // root scope 在第一次執行時就建好了；之後才加進圖的定義仍然要有儲存位置，否則寫入會無聲失敗。
-        var added = new GraphProperty("Added", new IntSlot(0)) { RetainValue = true };
+        // 第一次執行之後才加進圖的定義一樣有儲存位置（值庫裡的另一格），寫入不可無聲失敗。
+        var added = new GraphProperty("Added", new IntSlot(0)) { Store = store };
         graph.Properties.Add(added);
         var group = graph.ActionGroups[0];
         group.Actions.Clear();
@@ -851,9 +798,10 @@ public sealed class LogicGraphExecutionTests
     }
 
     [Test]
-    public async Task WritePropertyFromOutsideIsReadByTheNextRun()
+    public async Task ValueWrittenToTheStoreFromOutsideIsReadByTheNextRun()
     {
-        var property = new GraphProperty("Count", new IntSlot(0)) { RetainValue = true };
+        var store = NewStore();
+        var property = new GraphProperty("Count", new IntSlot(0)) { Store = store };
         var graph = new LogicGraph<Timing, Pack>();
         graph.Properties.Add(property);
         graph.ActionGroups.Add(new ActionTimingGroup<Timing, Pack>
@@ -863,22 +811,25 @@ public sealed class LogicGraphExecutionTests
         });
         graph.MarkValidated();
 
-        Assert.That(graph.WriteProperty(typeof(IntSlot), "Count", 5), Is.True);
-        Assert.That(graph.WriteProperty(typeof(IntSlot), "Count", "5"), Is.False, "值型別不符不可寫入。");
-        Assert.That(graph.WriteProperty(typeof(IntSlot), "Missing", 1), Is.False);
-
+        // 圖外程式不必認得圖：對值庫用（族, Key）寫入即可。
+        store.Write<IntSlot>("Count", 5);
         var pack = new Pack();
         await graph.TriggerAction(Timing.Run, pack);
         Assert.That(pack.Count, Is.EqualTo(5));
+
+        // 另一個 Key 是另一格，這張圖讀不到。
+        store.Write<IntSlot>("Other", 99);
+        var unchanged = new Pack();
+        await graph.TriggerAction(Timing.Run, unchanged);
+        Assert.That(unchanged.Count, Is.EqualTo(5));
     }
 
-    [TestCase(false, true)]
-    [TestCase(true, true)]
-    [TestCase(false, false)]
-    [TestCase(true, false)]
-    public async Task SharedAssetPropertiesAreScopedByCallingNode(bool addedAfterFirstRun, bool retain)
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task AssetPropertiesShareOneStoreValueAcrossCallingNodes(bool addedAfterFirstRun)
     {
-        var property = new GraphProperty("Count", new IntSlot(0)) { RetainValue = retain };
+        var store = NewStore();
+        var property = new GraphProperty("Count", new IntSlot(0)) { Store = store };
         var asset = UnityEngine.ScriptableObject.CreateInstance<TestActionAsset>();
         asset.Properties.Add(property);
         asset.SetRoot(new GraphNode(new IncrementAndReadProperty
@@ -898,10 +849,10 @@ public sealed class LogicGraphExecutionTests
         {
             var first = new Pack();
             await graph.TriggerAction(Timing.Run, first);
-            Assert.That(first.Count, Is.EqualTo(2));
+            Assert.That(first.Count, Is.EqualTo(3), "兩個呼叫位置寫的是值庫裡的同一格：1 然後 2。");
             if (addedAfterFirstRun)
             {
-                var added = new GraphProperty("Added", new IntSlot(1)) { RetainValue = retain };
+                var added = new GraphProperty("Added", new IntSlot(1)) { Store = store };
                 asset.Properties.Add(added);
                 asset.SetRoot(new GraphNode(new IncrementAndReadProperty
                 {
@@ -910,7 +861,7 @@ public sealed class LogicGraphExecutionTests
             }
             var second = new Pack();
             await graph.TriggerAction(Timing.Run, second);
-            Assert.That(second.Count, Is.EqualTo(retain || addedAfterFirstRun ? 4 : 2));
+            Assert.That(second.Count, Is.EqualTo(addedAfterFirstRun ? 5 : 7));
         }
         finally { UnityEngine.Object.DestroyImmediate(asset); }
     }

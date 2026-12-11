@@ -96,8 +96,16 @@ GraphKit 是**沒有領域語意**的序列化節點圖：提供節點載體、�
 - 進入資產畫布時深複製 Input、Orphans、Tokens、Properties，存檔以 SetInput 寫回整個輸入。HGAssetSnapshot.Input 保存完整 Slot，Undo／Redo／失敗回復也整體替換它，保留 Default、Union 分支及 HGSlotSetting。
 - 一般 ActionAsset 仍用合成 ActionSlot 承載根，儲存走 SetRoot，不能把根換成 Token／Property。兩類資產的庫資料均與根輸入在同一次 DeepCopy 內，維持引用一致。
 - Core／Editor 驗證公式資產的 Input，不拿呼叫端的對外 Slot 當成內部接收端；資產參數的循環探索走 Token.Slot，不走對外宣告欄位。
-- `GraphProperty`：圖內具名、型別化儲存定義，唯一歸屬為 `IPropertyOwner.Properties`。所有節點以單一引用指向庫；驗證拒絕未登記定義。新定義預設不保留，初始內容可明確為 null。讀取不求值寫入者，寫入邊不構成求值循環。
-- 側邊庫直接呈現圖層定義。RetainValue 只由展開核取方塊調整，標題列「保留 ○／●」唯讀；所有新定義預設關閉。序列化欄位 `_executionLocal` 與 RetainValue 反向，生命週期由各執行層負責。
+- `GraphProperty`：圖內具名、型別化儲存定義，唯一歸屬為 `IPropertyOwner.Properties`。所有節點以單一引用指向庫；驗證拒絕未登記定義。初始內容可明確為 null。讀取不求值寫入者，寫入邊不構成求值循環。**定義只說「值存在哪」，值本身不在定義上**：`Store`（`GraphStore` 值庫資產）＋`Key`（空＝沿用名稱）。
+- `GraphStore`（`Runtime/Graph/GraphStore.cs`，選單 `HaruFamily/Graph Store`）：值庫資產。值以（族 Type, Key）為鍵，執行中寫入的值**只留在記憶體、不寫進資產檔**；Domain Reload 與進 Play 都回到未寫入。規則：
+  - 同一個值庫、同族、同 Key 就是同一格，不論是哪張圖、哪個圖複本、資產的哪個呼叫位置。換一個值庫就是另一組值；同值庫換 Key 就是另一格。
+  - 未寫入時讀取回初始內容的深層複製（落地在值庫，之後讀到同一份），所以原地修改不會改到定義。多個定義共用一格而初始內容不同時，以第一個讀到的為準，要避免。
+  - 沒指定值庫的定義沒有儲存位置：`CurrentValue` 回初始內容、`SetValue` 回 false；三個驗證器都報錯（`graphkit.property.store-missing` 等）。
+  - 圖外程式直接對值庫 `Write<TSlot>(key, value)`／`TryRead<TSlot>(key, out value)`；`Capture()`／`Restore(snapshot)` 記下與還原整個值庫（深層複製、可重複還原、只認本值庫的快照），供試算復原與失敗回復；`Remove`／`Clear` 清除。
+  - 已移除：`RetainValue`／`_executionLocal`（保留開關）、每圖實例各一份的執行期儲存。需要「每個實例各一份」時給每個實例不同的值庫或不同的 Key。
+  - **預放值**（`GraphStorePreset`，序列化在值庫資產的 `_presets`）：手動先放好的內容，Key＋借用該族 Slot 的 `_default` 存值，族身分＝Slot 型別。那一格未寫入時，讀取回預放值的深層複製，**優先於 Property 定義上的初始內容**；圖改不到資產上的預放值。`TryRead` 對有預放值的格子回 true；`IsWritten`／`HasValue` 仍只看執行期寫入。同（族, Key）重複時取第一個。預放值被編輯（`OnValidate`、`AddPreset`／`RemovePreset`）時丟掉已落地但未寫入的副本。
+  - 值庫 Inspector 是 `Editor/VisualEditor/Panels/GraphStoreEditor.cs`：上半編輯預放值（「＋ 新增一格」列出專案所有公開、非 Union、非測試組件的 Slot 族；值用 Unity 內建 `PropertyField` 畫 Slot 的 `_default`，所以清單可以直接多選拖放資產，Undo 與存檔是內建行為；Slot 沒有 `_default` 欄位時退回 `HGValueField`），下半唯讀列出執行中寫入的值並可清除。
+- 側邊庫直接呈現圖層定義。標題列顯示值庫名稱（未指定顯示「未指定值庫」）；展開後第一列選值庫資產、第二列填 Key（留空＝沿用名稱），其下才是初始內容。新定義沿用同一個庫裡最後一個已指定的值庫。MCP `configure_property` 以 `store_path`／`store_key` 設定（空字串＝清除／沿用名稱）。
 - 寫入目標由 `PropertySlot.Node` 保存，介面只用目標選單；PropertyNode 無接收端。舊輸入欄位與型別已移除，既有資產已由 Unity 重存。
 - `PropertySlotBase` 欄位的型別 chip 依 `FamilyType` 顯示對應 FormulaSlot 族的 `[HGKind]` 名稱；未指定名稱時沿用結果型別短名。
 
@@ -510,7 +518,7 @@ Unity 物件引用只回 GUID／local ID／path（非持久物件回 instance ID
 - 在 Unity Test Runner 以 EditMode 執行。從 UPM 安裝時，要把套件名稱加進使用端 `Packages/manifest.json` 的 `testables` 才看得到測試。
 - 手勢、IMGUI 版面、資產序列化來回，自動測試涵蓋不到，要在 Unity 實際操作確認。**沒有實際執行的測試不可回報為通過。**
 
-> Trace: verified 2026-10-29 · doc `Doc/2026-10-2/DECISION_Property單一模型與資料保留.md`（原始碼靜態核對；使用者確認本輪 TestRunner 修正，驗證範圍見決策文件）
+> Trace: verified 2026-12-11 · 值庫（GraphStore）取代 Property 的保留開關與每實例儲存；CardsNSlots 專案內 EditMode 488 項通過、Win64 Player 腳本編譯通過。變數庫面板的值庫／Key 兩列與值庫 Inspector 尚未目視確認（預放值的存檔與重新載入已用程式確認）。
 
 ### 非視窗 Session 的結構診斷
 

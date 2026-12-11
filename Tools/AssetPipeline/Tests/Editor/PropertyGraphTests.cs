@@ -14,18 +14,26 @@ namespace HaruFamily.Tools.AssetPipeline.Tests
     {
         private Graph graph;
         private ActionGroup root;
+        private GraphStore store;
 
         [SetUp]
         public void SetUp()
         {
             graph = new Graph();
             root = (ActionGroup)((IGraphDocument)graph).AddRoot(Graph.PipelineKey);
+            store = UnityEngine.ScriptableObject.CreateInstance<GraphStore>();
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            if (store != null) Object.DestroyImmediate(store);
         }
 
         /// <summary>建一顆 Property 定義與指著它的節點。節點先放候選池，由呼叫端決定接到哪個欄位。</summary>
         private GraphNode PropertyNode(out GraphProperty property, bool hasInitialValue = false, string name = "Objects")
         {
-            property = new GraphProperty(name, new ObjectListSlot()) { InitialValueIsNull = !hasInitialValue, RetainValue = true };
+            property = new GraphProperty(name, new ObjectListSlot()) { InitialValueIsNull = !hasInitialValue, Store = store };
             property.EnsureId();
             graph.Properties.Add(property);
 
@@ -67,18 +75,53 @@ namespace HaruFamily.Tools.AssetPipeline.Tests
         }
 
         [Test]
-        public void ExecutionLocalInitialListDoesNotMutateTheDefinition()
+        public void InitialListIsCopiedIntoTheStoreAndNeverMutatesTheDefinition()
         {
             GraphNode node = PropertyNode(out GraphProperty property, hasInitialValue: true);
-            property.RetainValue = false;
             var initial = new List<Object>();
             property.SetInitialValue(initial);
             var reader = new ReadAction(node);
             reader.objects.Evaluate().Add(null);
             Assert.That(initial, Is.Empty);
-            Assert.That(reader.objects.Evaluate(), Has.Count.EqualTo(1));
+            Assert.That(reader.objects.Evaluate(), Has.Count.EqualTo(1), "未寫入時讀到的副本落地在值庫，之後讀到同一份。");
+
+            // 明確初始化回到初始內容。
             property.Initialize();
             Assert.That(reader.objects.Evaluate(), Is.Empty);
+            Assert.That(reader.objects.Evaluate(), Is.Not.SameAs(initial));
+        }
+
+        [Test]
+        public void PropertiesSharingStoreAndKeyShareOneValue_AndAnotherStoreIsSeparate()
+        {
+            GraphNode node = PropertyNode(out GraphProperty property);
+            var sameSlot = new GraphProperty("Alias", new ObjectListSlot()) { Store = store, Key = property.Key };
+            var otherKey = new GraphProperty("Other", new ObjectListSlot()) { Store = store, InitialValueIsNull = true };
+            var otherStore = UnityEngine.ScriptableObject.CreateInstance<GraphStore>();
+            try
+            {
+                var elsewhere = new GraphProperty(property.Name, new ObjectListSlot()) { Store = otherStore, InitialValueIsNull = true };
+                var written = new List<Object>();
+                Assert.That(new WriteAction(node).output.Write(written), Is.True);
+
+                Assert.That(sameSlot.CurrentValue, Is.SameAs(written), "同值庫、同族、同 Key 是同一格。");
+                Assert.That(otherKey.HasValue, Is.False, "Key 不同就是另一格。");
+                Assert.That(elsewhere.HasValue, Is.False, "換一個值庫就是另一組值。");
+                Assert.That(store.TryRead<ObjectListSlot>(property.Key, out object direct), Is.True, "圖外程式直接讀值庫。");
+                Assert.That(direct, Is.SameAs(written));
+            }
+            finally { Object.DestroyImmediate(otherStore); }
+        }
+
+        [Test]
+        public void PropertyWithoutStore_ReadsInitialContent_AndRejectsWrites()
+        {
+            GraphNode node = PropertyNode(out GraphProperty property);
+            property.Store = null;
+
+            Assert.That(new WriteAction(node).output.Write(new List<Object>()), Is.False);
+            Assert.That(property.HasValue, Is.False);
+            CollectionAssert.Contains(Codes(GraphVerifier.CollectDiagnostics(graph)), "assetpipeline.property.store-missing");
         }
 
         [Test]
@@ -110,7 +153,7 @@ namespace HaruFamily.Tools.AssetPipeline.Tests
 
             var reader = new ReadAction(node);
 
-            Assert.AreSame(initial, reader.objects.Evaluate(), "Property 不必先 Set 就讀得到初始內容。");
+            Assert.That(reader.objects.Evaluate(), Is.EqualTo(initial).And.Not.SameAs(initial), "Property 不必先 Set 就讀得到初始內容（值庫裡的副本）。");
 
             // Set 之後回到目前值，且不回寫初始設定。
             var written = new List<Object>();
@@ -120,20 +163,52 @@ namespace HaruFamily.Tools.AssetPipeline.Tests
 
             // 明確初始化回到當時的初始內容。
             property.Initialize();
-            Assert.AreSame(initial, reader.objects.Evaluate());
+            Assert.That(reader.objects.Evaluate(), Is.EqualTo(initial).And.Not.SameAs(initial));
         }
 
         [Test]
-        public void CaptureAndRestore_ReturnsToTheUnwrittenState()
+        public void StorePreset_IsReadUntilWritten_AndIsNeverMutatedByTheGraph()
+        {
+            GraphNode node = PropertyNode(out GraphProperty property, hasInitialValue: true);
+            var marker = UnityEngine.ScriptableObject.CreateInstance<GraphStore>();
+            try
+            {
+                // 手動在值庫放好的內容優先於 Property 定義上的初始內容。
+                var presetSlot = new ObjectListSlot();
+                presetSlot.Default = new List<Object> { marker };
+                store.AddPreset(presetSlot, property.Key);
+                var reader = new ReadAction(node);
+
+                List<Object> read = reader.objects.Evaluate();
+                Assert.That(read, Is.EqualTo(new Object[] { marker }).And.Not.SameAs(presetSlot.Default));
+                read.Add(null);
+                Assert.That(presetSlot.Default, Has.Count.EqualTo(1), "圖拿到的是副本，改不到資產上的預放值。");
+                Assert.That(property.HasValue, Is.False, "讀到預放值不算寫入。");
+                Assert.That(store.TryRead<ObjectListSlot>(property.Key, out _), Is.True, "圖外程式也讀得到預放值。");
+
+                property.SetValue(new List<Object>());
+                Assert.That(reader.objects.Evaluate(), Is.Empty, "寫入之後以寫入的值為準。");
+
+                property.Initialize();
+                Assert.That(reader.objects.Evaluate(), Is.EqualTo(new Object[] { marker }), "清除寫入後回到預放值。");
+
+                Assert.That(store.RemovePreset(store.Presets[0]), Is.True);
+                Assert.That(reader.objects.Evaluate(), Is.Empty, "沒有預放值時回 Property 定義的初始內容。");
+            }
+            finally { Object.DestroyImmediate(marker); }
+        }
+
+        [Test]
+        public void StoreCaptureAndRestore_ReturnsToTheUnwrittenState()
         {
             GraphNode node = PropertyNode(out GraphProperty property);
             var reader = new ReadAction(node);
 
-            (object value, bool written) before = property.CaptureValue();
+            GraphStoreSnapshot before = store.Capture();
             property.SetValue(new List<Object>());
             Assert.IsTrue(property.HasValue);
 
-            property.RestoreValue(before);
+            store.Restore(before);
 
             Assert.IsFalse(property.HasValue, "回復後應退回未寫入狀態，不是留著一個空清單。");
             Assert.IsNull(reader.objects.Evaluate());
@@ -163,7 +238,7 @@ namespace HaruFamily.Tools.AssetPipeline.Tests
             // Property 未寫入時回它自己的初始內容；來源公式不求值，所以拿到的不會是來源那一份。
             // 不可斷言 null：Property 的初始內容就是型別欄位的常數，ObjectListSlot 的常數是一個空清單。
             List<Object> read = new ReadAction(propertyNode).objects.Evaluate();
-            Assert.AreSame(property.InitialValue, read);
+            Assert.That(read, Is.EqualTo(property.InitialValue));
             Assert.AreNotSame(sourceValue, read);
             var second = new GraphNode();
             second.SetProperty(property);

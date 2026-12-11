@@ -38,16 +38,8 @@ namespace HaruFamily.Tools.AssetPipeline
             AssetPipeline previous = current;
             Action<string> previousWarnings = formulaWarningHandler;
             var transaction = new PipelineAssetTransaction();
-            // 值狀態與清單內容分開備份；清單依引用去重，回復原地增刪時保留所有別名。
-            var propertiesBefore = new List<(GraphProperty Property, object Value, bool Written)>();
-            var listsBefore = new Dictionary<object, List<object>>(ReferenceComparer.Instance);
-            void CaptureList(object value)
-            {
-                if (value is not IList live || listsBefore.ContainsKey(live)) return;
-                var items = new List<object>(live.Count);
-                foreach (object item in live) items.Add(item);
-                listsBefore.Add(live, items);
-            }
+            // 執行前記下圖用到的每個值庫；失敗時整個值庫回到執行前（值以深層複製保存）。
+            var storesBefore = new List<(GraphStore Store, GraphStoreSnapshot Snapshot)>();
             bool began = false;
             bool committed = false;
             executing = true;
@@ -75,45 +67,21 @@ namespace HaruFamily.Tools.AssetPipeline
 
                 foreach (GraphProperty property in GraphPropertyWalk.Collect(graph))
                 {
-                    (object value, bool written) = property.CaptureValue();
-                    // Set 後目前值與 Property 初始內容可指向不同清單，兩者都可能被本次執行修改。
-                    CaptureList(property.CurrentValue);
-                    CaptureList(property.InitialValue);
-                    propertiesBefore.Add((property, value, written));
-                    if (!property.RetainValue) property.Initialize();
+                    GraphStore store = property.Store;
+                    if (store == null || storesBefore.Exists(before => ReferenceEquals(before.Store, store))) continue;
+                    storesBefore.Add((store, store.Capture()));
                 }
                 began = true;
                 run.RestoreProperties = () =>
                 {
                     var errors = new List<string>();
-                    foreach (var before in listsBefore)
+                    foreach (var before in storesBefore)
                     {
-                        try
-                        {
-                            // 先還原清單內容再換回指標：只換指標會把已被原地修改的清單留給仍持有它的讀取者。
-                            var live = (IList)before.Key;
-                            if (live.IsReadOnly)
-                            {
-                                bool unchanged = live.Count == before.Value.Count;
-                                for (int i = 0; unchanged && i < live.Count; i++)
-                                    unchanged = Equals(live[i], before.Value[i]);
-                                if (!unchanged) throw new NotSupportedException("唯讀清單的內容已變更，無法原地回復。");
-                                continue;
-                            }
-                            if (live.IsFixedSize)
-                            {
-                                for (int i = 0; i < before.Value.Count; i++) live[i] = before.Value[i];
-                            }
-                            else
-                            {
-                                live.Clear();
-                                foreach (object item in before.Value) live.Add(item);
-                            }
-                        }
-                        catch (Exception exception) { errors.Add("Property 回復失敗：" + exception.Message); }
+                        // 值庫資產在執行中被刪除時沒有東西可回復。
+                        if (before.Store == null) continue;
+                        try { before.Store.Restore(before.Snapshot); }
+                        catch (Exception exception) { errors.Add($"值庫 '{before.Store.name}' 回復失敗：" + exception.Message); }
                     }
-                    foreach (var before in propertiesBefore)
-                        before.Property.RestoreValue((before.Value, before.Written));
                     return errors;
                 };
                 BeginRun();
@@ -173,8 +141,6 @@ namespace HaruFamily.Tools.AssetPipeline
                 executing = false;
                 if (run.Transaction != PipelineTransactionStatus.RecoveryRequired) run.RestoreProperties = null;
                 run.CaptureProperties(GraphPropertyWalk.Collect(graph));
-                foreach (var before in propertiesBefore)
-                    if (!before.Property.RetainValue) before.Property.Initialize();
                 pipelineLog = run.Summary;
                 foreach (string error in run.Errors) pipelineLog += "\n" + error;
             }

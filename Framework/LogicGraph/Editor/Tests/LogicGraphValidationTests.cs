@@ -13,6 +13,21 @@ using UnityEngine.TestTools;
 
 public sealed class LogicGraphValidationTests
 {
+    // 測試用值庫：Property 的值存在這裡，每個測試結束時銷毀。
+    private readonly List<GraphStore> stores = new();
+    private GraphStore NewStore()
+    {
+        var store = ScriptableObject.CreateInstance<GraphStore>();
+        stores.Add(store);
+        return store;
+    }
+
+    [TearDown]
+    public void DestroyStores()
+    {
+        foreach (var store in stores) if (store != null) UnityEngine.Object.DestroyImmediate(store);
+        stores.Clear();
+    }
     private enum Timing { Start, End }
     private sealed class Pack { }
     private abstract class IntFormula : FormulaBase<int, Pack> { }
@@ -61,7 +76,7 @@ public sealed class LogicGraphValidationTests
     [Test]
     public void PropertyReadWriteValidationRejectsMissingAndIncompatibleTargetsWithoutRejectingWriteBack()
     {
-        var property = new GraphProperty("Value", new IntSlot());
+        var property = new GraphProperty("Value", new IntSlot()) { Store = NewStore() };
         var target = new GraphNode();
         target.SetProperty(property);
         var body = new ReadWriteValue();
@@ -102,7 +117,7 @@ public sealed class LogicGraphValidationTests
     [Test]
     public void PropertyReferencesMustBelongToTheirOwnGraphOrAssetLibrary()
     {
-        var property = new GraphProperty("Value", new IntSlot());
+        var property = new GraphProperty("Value", new IntSlot()) { Store = NewStore() };
         var carrier = new GraphNode();
         carrier.SetProperty(property);
         var action = new ReadValue();
@@ -169,7 +184,7 @@ public sealed class LogicGraphValidationTests
         const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
         try
         {
-            var property = new GraphProperty("AssetValue", new IntSlot());
+            var property = new GraphProperty("AssetValue", new IntSlot()) { Store = NewStore() };
             property.Slot.DefaultObject = 7;
             property.EnsureId();
             asset.Properties.Add(property);
@@ -178,7 +193,7 @@ public sealed class LogicGraphValidationTests
             var body = new ReadValue();
             body.Input.SetNode(target);
             asset.SetTarget(body);
-            owner.Second.Properties.Add(new GraphProperty("OwnerValue", new IntSlot()));
+            owner.Second.Properties.Add(new GraphProperty("OwnerValue", new IntSlot()) { Store = NewStore() });
 
             var binding = LogicGraphEditor.CreateBinding(typeof(Owner).GetField(nameof(Owner.Second)));
             Assert.That(window.BindDocument(owner, binding, LogicGraphEditor.Context), Is.True);

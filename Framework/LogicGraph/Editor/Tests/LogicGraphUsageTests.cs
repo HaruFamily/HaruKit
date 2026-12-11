@@ -164,7 +164,6 @@ public sealed class LogicGraphUsageTests
     private sealed class ConfiguredOwner : PlainOwner, ILogicGraphUsage<Timing, Pack>
     {
         public bool RequireToken;
-        public Type RequirePropertyFamily;
         public bool Reject;
         public bool ThrowConfiguration;
         public bool ThrowValidation;
@@ -175,7 +174,6 @@ public sealed class LogicGraphUsageTests
             if (ThrowConfiguration) throw new InvalidOperationException("expected configuration failure");
             usage.AllowTimings(new[] { Timing.Start });
             if (RequireToken) usage.RequireToken("Required", "Description");
-            if (RequirePropertyFamily != null) usage.RequireProperty(RequirePropertyFamily, "Injected", "Description");
             usage.AddValidation((graph, report) =>
             {
                 Inspected = graph;
@@ -490,29 +488,6 @@ public sealed class LogicGraphUsageTests
             UnityEngine.Object.DestroyImmediate(window);
             UnityEngine.Object.DestroyImmediate(owner);
         }
-    }
-
-    [Test]
-    public void UsageReportsExternallyWrittenPropertiesThatAreMissingOrOfAnotherFamily()
-    {
-        var owner = ScriptableObject.CreateInstance<ConfiguredOwner>();
-        try
-        {
-            owner.RequirePropertyFamily = typeof(IntSlot);
-            var diagnostics = ((IGraphDocumentValidation)owner.First).CollectDiagnostics(owner);
-            Assert.That(diagnostics.Single().Code, Is.EqualTo("logicgraph.external-property.missing"));
-            Assert.That(diagnostics.Single().Location.FieldPath, Is.EqualTo("Description"));
-
-            owner.First.Properties.Add(new GraphProperty("Injected", new IntSlot()));
-            Assert.That(((IGraphDocumentValidation)owner.First).CollectDiagnostics(owner), Is.Empty);
-            Assert.That(owner.First.WriteProperty(typeof(IntSlot), "Injected", 3), Is.True);
-
-            // 名稱對了、族不對：WriteProperty 一樣會失敗，所以也要報。
-            owner.RequirePropertyFamily = typeof(FormulaSlotBase);
-            Assert.That(((IGraphDocumentValidation)owner.First).CollectDiagnostics(owner).Single().Code,
-                Is.EqualTo("logicgraph.external-property.family-mismatch"));
-        }
-        finally { UnityEngine.Object.DestroyImmediate(owner); }
     }
 
     [Test]

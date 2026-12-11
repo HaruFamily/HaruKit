@@ -56,7 +56,11 @@ public struct HGPropertyLibraryCommands
     /// <summary>可逐項編輯的清單：就地改寫第 index 項。</summary>
     public Action<GraphProperty, int, object> SetInitialItem;
 
-    public Action<GraphProperty, bool> SetRetainValue;
+    /// <summary>指定存放值的值庫資產；null＝清除。</summary>
+    public Action<GraphProperty, GraphStore> SetStore;
+
+    /// <summary>另外指定值庫裡的 Key；空字串＝沿用名稱。</summary>
+    public Action<GraphProperty, string> SetKey;
 }
 
 /// <summary>
@@ -248,15 +252,15 @@ public sealed class HGPropertyLibraryPanel
     private float BlockHeight(GraphProperty property)
     {
         if (!IsExpanded(property)) return RowHeight;
-        if (property.InitialValueIsNull) return RowHeight + 2 * ItemHeight + 4f;
+        if (property.InitialValueIsNull) return RowHeight + 3 * ItemHeight + 4f;
 
         // 純值只攤開一列輸入框；清單攤開全部項目，空的時候仍留一列放提示。
-        if (!IsItemList(property, out _)) return RowHeight + 2 * ItemHeight + 4f;
+        if (!IsItemList(property, out _)) return RowHeight + 3 * ItemHeight + 4f;
 
         int count = (property.Slot?.DefaultObject as IList)?.Count ?? 0;
         // 可逐項編輯的清單尾端多一列「＋ 新增」；元素畫不出輸入框的清單，空的時候留一列放提示。
-        if (IsEditableList(property)) return RowHeight + (count + 2) * ItemHeight + 4f;
-        return RowHeight + (Mathf.Max(1, count) + 1) * ItemHeight + 4f;
+        if (IsEditableList(property)) return RowHeight + (count + 3) * ItemHeight + 4f;
+        return RowHeight + (Mathf.Max(1, count) + 2) * ItemHeight + 4f;
     }
 
     /// <summary>元素畫得出輸入框的清單（純值與資產皆是）：逐項編輯，資產清單另外保留從 Project 拖入。</summary>
@@ -291,10 +295,11 @@ public sealed class HGPropertyLibraryPanel
         // 14px 的小鈕要用無內距、置中的樣式；Chip 的左右內距會把符號裁掉一半。
         if (GUI.Button(foldRect, open ? "▾" : "▸", HGStyles.ListAdd)) SetExpanded(property.Id, !open);
 
-        var retainRect = new Rect(row.xMax - 66f, row.y + 2f, 52f, 19f);
-        GUI.Label(retainRect, new GUIContent(property.RetainValue ? "保留 ●" : "保留 ○",
-            (property.RetainValue ? "值跨次執行保留，直到明確重設" : "本次執行結束即清除；保留設定不限制外部寫入")
-            + "。展開後可調整"), HGStyles.NodeChip);
+        // 值庫名稱：一眼看出這顆的值存在哪、和誰共用。沒指定時沒有地方存值，驗證會報錯。
+        var retainRect = new Rect(row.xMax - 86f, row.y + 2f, 72f, 19f);
+        GraphStore store = property.Store;
+        GUI.Label(retainRect, HGStyles.Elide(store != null ? store.name : "未指定值庫", HGStyles.NodeChip, retainRect.width,
+            store != null ? $"值存在值庫 '{store.name}'，Key '{property.Key}'。展開後可調整" : "還沒指定值庫：讀到的永遠是初始內容，寫入不會生效。展開後指定"), HGStyles.NodeChip);
         var typeRect = new Rect(retainRect.x - 46f, row.y + 4f, 42f, 15f);
         HGStyles.RoundedFill(typeRect, HGStyles.HeaderFormula, Corner);
         GUI.Label(typeRect, HGStyles.Elide(item.TypeName, HGStyles.NodeChip, typeRect.width), HGStyles.NodeChip);
@@ -376,15 +381,20 @@ public sealed class HGPropertyLibraryPanel
         HGPropertyLibraryCommands cmd)
     {
         float width = contentWidth - ItemIndent - 6f;
-        var retainRow = new Rect(ItemIndent, itemTop, width, ItemHeight - 2f);
-        var toggleRect = HGSkin.ToggleRect(retainRow);
-        bool retain = EditorGUI.Toggle(toggleRect, property.RetainValue);
-        var labelRect = new Rect(toggleRect.xMax + 5f, retainRow.y,
-            Mathf.Max(0f, retainRow.xMax - toggleRect.xMax - 5f), retainRow.height);
-        // 主題 Toggle 貼圖只供固定大小方框使用；文字另畫，避免原生 ToggleLeft 的樣式不一致。
-        if (GUI.Button(labelRect, HGStyles.Elide("執行結束後保留值", HGStyles.RowLabel, labelRect.width,
-                "需要跨次執行保存的值請開啟保留；外部寫入不受此設定限制"), HGStyles.RowLabel)) retain = !retain;
-        if (retain != property.RetainValue) return () => cmd.SetRetainValue?.Invoke(property, retain);
+        // 值庫與 Key：決定這顆 Property 的值存在哪一格。
+        const float labelWidth = 34f;
+        GUI.Label(new Rect(ItemIndent, itemTop, labelWidth, ItemHeight - 2f), new GUIContent("值庫",
+            "存放值的值庫資產。多張圖指定同一個值庫、同一個 Key 就共用同一格；換一個值庫就換一組值"), HGStyles.RowLabel);
+        var storeRect = new Rect(ItemIndent + labelWidth, itemTop, Mathf.Max(0f, width - labelWidth), ItemHeight - 2f);
+        var pickedStore = EditorGUI.ObjectField(storeRect, property.Store, typeof(GraphStore), false) as GraphStore;
+        if (pickedStore != property.Store) return () => cmd.SetStore?.Invoke(property, pickedStore);
+        itemTop += ItemHeight;
+        GUI.Label(new Rect(ItemIndent, itemTop, labelWidth, ItemHeight - 2f), new GUIContent("Key",
+            "值庫裡的 Key。留空＝沿用這顆 Property 的名稱"), HGStyles.RowLabel);
+        var keyRect = new Rect(ItemIndent + labelWidth, itemTop, Mathf.Max(0f, width - labelWidth), ItemHeight - 2f);
+        string keyBefore = property.HasExplicitKey ? property.Key : "";
+        string keyAfter = EditorGUI.DelayedTextField(keyRect, keyBefore);
+        if (!string.Equals(keyBefore, (keyAfter ?? "").Trim(), StringComparison.Ordinal)) return () => cmd.SetKey?.Invoke(property, keyAfter);
         itemTop += ItemHeight;
         if (property.InitialValueIsNull)
         {

@@ -12,6 +12,21 @@ namespace HaruFamily.Framework.LogicGraph.Editor.Tests
 {
     public sealed class UnionSlotTests
     {
+        // 測試用值庫：Property 的值存在這裡，每個測試結束時銷毀。
+        private readonly List<GraphStore> stores = new();
+        private GraphStore NewStore()
+        {
+            var store = ScriptableObject.CreateInstance<GraphStore>();
+            stores.Add(store);
+            return store;
+        }
+
+        [TearDown]
+        public void DestroyStores()
+        {
+            foreach (var store in stores) if (store != null) UnityEngine.Object.DestroyImmediate(store);
+            stores.Clear();
+        }
         public sealed class Pack { public int Calls; }
         public enum Timing { Run }
         [Serializable] public abstract class NumberFormula : FormulaBase<int, Pack> { }
@@ -243,7 +258,7 @@ namespace HaruFamily.Framework.LogicGraph.Editor.Tests
                 };
                 Assert.That(await asset.Evaluate(new Pack(), caller, bindings), Is.EqualTo(21));
 
-                var property = new GraphProperty("initial", new NumberSlot { Default = 23 });
+                var property = new GraphProperty("initial", new NumberSlot { Default = 23 }) { Store = NewStore() };
                 asset.Properties.Add(property);
                 var propertyNode = new GraphNode();
                 propertyNode.SetProperty(property);
@@ -307,7 +322,7 @@ namespace HaruFamily.Framework.LogicGraph.Editor.Tests
         {
             var pack = new Pack();
             var graph = new LogicGraph<Timing, Pack>();
-            var property = new GraphProperty("value", new NumberSlot { Default = 23 });
+            var property = new GraphProperty("value", new NumberSlot { Default = 23 }) { Store = NewStore() };
             graph.Properties.Add(property);
             var tokens = graph.CreateTokenTable();
             var slot = new Two();

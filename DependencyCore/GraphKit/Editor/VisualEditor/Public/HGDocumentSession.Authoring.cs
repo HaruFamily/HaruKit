@@ -402,17 +402,24 @@ public sealed partial class HGDocumentSession<TDocument> where TDocument : class
         });
     });
 
-    public HGSessionCommandResult ConfigureProperty(GraphProperty property, bool? retain, bool setInitial, object initial) => Guard(() =>
+    /// <summary>設定 Property 的值庫、Key 與初始內容；setStore／setKey 為 false 時該項不動。key 為空＝沿用名稱。</summary>
+    public HGSessionCommandResult ConfigureProperty(GraphProperty property, bool setStore, GraphStore store, bool setKey, string key,
+        bool setInitial, object initial) => Guard(() =>
     {
         if (!OwnsDefinition(property) || property.Slot == null) return HGSessionCommandResult.Rejected;
         Type type = property.ResultType;
         if (setInitial && (type == null || (initial == null ? type.IsValueType : !type.IsInstanceOfType(initial))))
             return HGSessionCommandResult.Rejected;
-        if ((!retain.HasValue || retain.Value == property.RetainValue) && (!setInitial || Equals(initial, property.InitialValue)))
+        string keyAfter = string.IsNullOrWhiteSpace(key) ? null : key.Trim();
+        string keyBefore = property.HasExplicitKey ? property.Key : null;
+        bool storeChanged = setStore && property.Store != store;
+        bool keyChanged = setKey && !string.Equals(keyBefore, keyAfter, StringComparison.Ordinal);
+        if (!storeChanged && !keyChanged && (!setInitial || Equals(initial, property.InitialValue)))
             return HGSessionCommandResult.NoChange;
         return Apply(() =>
         {
-            if (retain.HasValue) property.RetainValue = retain.Value;
+            if (storeChanged) property.Store = store;
+            if (keyChanged) property.Key = keyAfter;
             if (setInitial) property.SetInitialValue(GraphDeepCopy.Copy(initial));
         });
     });
