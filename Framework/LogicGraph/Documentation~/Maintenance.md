@@ -48,6 +48,8 @@ LogicGraph 是**依時機分派、非同步執行**的 Action／Formula 圖框�
 - 一個時機是一顆 `ActionTimingGroup<TTiming, TPack>` root，本體是有順序的 `ActionSlot<TPack>` 清單。所有時機共用一張畫布，候選池在 `LogicGraph.Orphans`。
 - Timing 的節點標題與 root 選單顯示使用 enum 成員的 `[HGLabel]`，由 HGEnumLabels 共用解析；LogicGraph 實作可選 IGraphRootKeyDisplay 提供未建立時機的名稱。無標記／空白 Name 回成員名，未定義值回原始字串；執行、序列化、允許集合與排序仍使用原 enum 值。同名顯示不合併不同時機。
 - `TriggerAction(timing, pack[, cancellationToken, executionName])` 每次建立新的 `TokenTable`，依清單順序 await 每個動作。
+- `TriggerActionImmediate(timing, pack[, executionName])` 是同步入口：不建立觀察 session（Hold 不生效），回傳前必須完成；動作例外原樣丟出，有節點真的等待時取消該次執行並丟 `InvalidOperationException`，已發生的副作用不回滾。給結果必須立刻確定的呼叫端（規則結算、試算、自動化模擬）。
+- `HasActions(timing)` 回報該時機是否有動作欄位，不配置清單；逐時機觸發大量圖時用來略過空時機。
 - `LogicGraph<,>`、`FormulaAssetBase`、`ActionAssetBase` 實作 GraphKit 的 `IGraphViewStateOwner`，`_viewState` 存節點圖的收合版面（規則見 GraphKit 手冊硬規則 13）。它只給編輯器用，不參與執行、驗證與 `InvalidateValidation()`。
 
 ### 3.2 Action 與 Formula
@@ -100,6 +102,14 @@ Editor 編譯時，ActionAssetBase 與 FormulaAssetBase 提供 GraphKit 的 IEdi
 
 ### 3.5 Property
 
+**定位**：Property 是「圖實例自己的、具名且有型別的儲存格」。它存在的理由是下面三種用途；評估要不要改動或移除它時，三種都要考慮：
+
+1. **同一張圖裡傳值**：前面的動作寫入，後面的動作或公式讀取（含跨時機）。
+2. **圖實例的記憶**：RetainValue 開啟時跨次觸發保留，直到 `InitializeProperties()`；試算用 `CaptureProperties()`／`RestoreProperties()` 復原。
+3. **圖外送值進來（收件匣）**：圖外的程式或另一張圖的動作以 `WriteProperty(family, name, value)` 寫入，本圖下一次觸發時讀到；未保留的值用完那一次就清除。收什麼由圖的作者在變數庫定義，不必改 Pack 型別。Token 的資產參數是「呼叫當下由被呼叫端取值」，Pack 是程式固定的型別，共用資產是所有實例共用一份，三者都不能取代這一項。
+
+圖外寫入的名稱以 `usage.RequireProperty(family, name)` 宣告，名稱或族對不上在編輯期驗證報錯（`logicgraph.external-property.missing`／`family-mismatch`）；沒宣告時 `WriteProperty` 找不到定義只回 false。
+
 - 外部寫入不受保留設定限制。未保留的外部值暫存在圖實例，下一次 TriggerAction 在開始時接收並消耗；執行途中再收到的寫入留給下一次，當前執行不受影響。CreateTokenTable 的獨立查詢取得當時快照，不消耗待執行輸入；明確 InitializeProperties 一併清除待執行值。觸發前已取消或驗證失敗不消耗；已開始的執行在成功、失敗、取消後均清除自己的暫存值。
 
 - 所有定義只在圖／Asset 的 `Properties` 庫，節點只引用。scope 不為未登記引用隱式建值；驗證檢查庫歸屬。新定義 `RetainValue=false`，初始值可明確為 null；此旗標與保存時間獨立。
@@ -107,6 +117,7 @@ Editor 編譯時，ActionAssetBase 與 FormulaAssetBase 提供 GraphKit 的 IEdi
 - Action 以 `PropertySlot<TResult, TSlot>` 宣告寫入端（例如 `PropertySlot<string, KeySlot>`），呼叫 `Write(value, tokens)` 替換目前值。欄位用一般內嵌序列化，**不要在封閉泛型欄位上加 `[SerializeReference]`**。泛型約束不會證明 TResult 與 TSlot 的結果型別一致，宣告時要自己配對。
 - 目前值存在非序列化的 `PropertyStore`：每個圖實例一個 root scope，資產呼叫依（資產 × 呼叫節點）建立子 scope。同一位置的保留值跨次沿用。RetainValue=false 時，每次 TriggerAction 使用獨立的暫存 scope；finally 在成功、失敗及取消時清空。CreateEvaluationScope 不延長暫存生命週期，結束後讀回初始值、寫入拒絕；獨立 CreateTokenTable 的暫存值隨表存活。
 - `InitializeProperties()` 主動清空保留值與活動表的暫存值。 `InvalidateValidation()` 只影響編輯與驗證狀態。`DeepCopy()` 不複製執行狀態，複本從未寫入開始。
+- `CaptureProperties()`／`RestoreProperties(snapshot)` 記下與還原圖實例（含資產呼叫 scope）的 Property 值，供試算後復原：值以深層複製保存，快照之後才出現的 scope 與寫入退回未寫入；快照只能交回同一個圖實例，可重複還原。在沒有執行進行中時使用，單次執行的暫存 scope 不在快照內。
 - 圖外要改目前值時呼叫 `LogicGraph.WriteProperty(family, name, value)`：以（族, 名稱）找變數庫定義，RetainValue 不限制寫入，值須可指派給結果型別，只寫 root scope，失敗回 false。`GraphProperty.SetValue` 只改定義物件上的值，LogicGraph 執行期不讀它。
 - 讀取 Property 只取目前值，不執行寫入它的 Action；寫入端不是求值依賴。
 - `TokenTable.ScopeIdentity` 為 Property scope 的不透明 runtime 身分；同一圖跨次執行及 CreateEvaluationScope 沿用，同資產不同呼叫節點各自獨立。無 Property scope 的手建表有自身身分，延後表沿用該身分；不可序列化此值或把它當作資產 ID。
@@ -116,11 +127,11 @@ Editor 編譯時，ActionAssetBase 與 FormulaAssetBase 提供 GraphKit 的 IEdi
 1. **序列化身分是資料契約**（類別名、命名空間、組件名）。改之前先掃使用端資產裡實際的 `{class, ns, asm}` 記錄，並取得擁有者同意。
 2. **`ActionSlot._disabled` 等反向旗標不可改名成 `_enabled`。**
 3. `FormulaSlotBase`／`ActionSlotBase` 在 GraphKit，泛型的 `FormulaSlot<,,,,>`／`ActionSlot<>` 在本套件，兩者**分檔**，基底維持零欄位。
-4. **執行檢查實際內容，不依賴編輯器旗標。** `TriggerAction` 與 `CreateTokenTable` 首次使用每份 runtime 圖時執行 Core 結構驗證，快取當次結果。`TriggerAction` 先檢查取消；圖不合法時，每次呼叫均以 `InvalidOperationException` 使 UniTask 失敗，含時機／執行名稱與診斷，不執行動作，也不建立觀察 session。呼叫端須沿用失敗／清理路徑，不得當作動作完成；不保證回滾呼叫前的副作用。獨立 `CreateTokenTable` 失敗只記錄一次錯誤並回空表，供描述等讀值流程保底。DeepCopy 不繼承 runtime 快取。`MarkValidated()` 不可繞過 runtime 檢查。Owner 的領域配置與 Default 回退由使用端載入入口處理。
+4. **執行檢查實際內容，不依賴編輯器旗標。** `TriggerAction` 與 `CreateTokenTable` 首次使用每份 runtime 圖時執行 Core 結構驗證，快取當次結果。`TriggerAction` 先檢查取消；圖不合法時，每次呼叫均以 `InvalidOperationException` 使 UniTask 失敗，含時機／執行名稱與診斷，不執行動作，也不建立觀察 session。呼叫端須沿用失敗／清理路徑，不得當作動作完成；不保證回滾呼叫前的副作用。獨立 `CreateTokenTable` 失敗只記錄一次錯誤並回空表，供描述等讀值流程保底。DeepCopy 沿用來源**已完成**的 runtime 檢查結果（複本當下與來源結構相同，避免每份複本重驗）；來源尚未檢查時，複本在首次使用時自行檢查。`MarkValidated()` 不可繞過 runtime 檢查。Owner 的領域配置與 Default 回退由使用端載入入口處理。
 5. 程式修改圖之後呼叫 `InvalidateValidation()`，同時撤銷編輯器旗標與 runtime 檢查快取。Inspector 與 `LogicGraphEditor.Verify(owner)` 可手動檢查 Usage；`TryValidate` 與無 Owner 的 `Verify()` 只驗 Core 規則。
 6. **驗證有兩趟**：第一趟不穿透停用節點（殘缺是錯誤），第二趟補走停用子樹（殘缺降為警告）。順序不可顛倒；只要還有一條啟用路徑指著同一個載體，殘缺仍是錯誤。GraphKit 的 `HGValidator` 要同步同一套判準。
 7. **不要把 Node 的序列化欄位當跨呼叫的快取**；每次執行的上下文放在 Pack。
-8. 未接來源的公式使用常數／EvaluateUnlinked。已接來源停用、遺失、型別不符或求值失敗回 default(TResult)，不使用儲存常數。求值例外記錄警告及失敗 visit；取消仍向外傳遞。型別不符每個 Slot 只警告一次。動作例外維持中止流程。
+8. 未接來源的公式使用常數／EvaluateUnlinked。已接來源停用、遺失或型別不符回 default(TResult)，不使用儲存常數。求值例外記錄失敗 visit 後向呼叫端傳遞，不改用 default（Union 相同）；取消仍向外傳遞。型別不符每個 Slot 只警告一次。動作例外維持中止流程。
 9. Usage 的 `ConfigureGraph` 與驗證 callback 只宣告規則，**不可修改 Owner、圖或資產**；驗證 callback 使用傳入的文件，不讀回 Owner 上的圖。
 10. 候選池（`Orphans`）不執行、不驗證、不算資產引用。正式資料的邊界是動作樹加上每個 Token 的取值子樹。
 
@@ -131,8 +142,9 @@ Editor 編譯時，ActionAssetBase 與 FormulaAssetBase 提供 GraphKit 的 IEdi
 3. 需要限制時機或加領域驗證時，Owner 實作 `ILogicGraphUsage<TTiming, TPack>`（`ConfigureGraph` 包在 `#if UNITY_EDITOR`）：
    - `AllowTimings`：null＝全部，空集合＝一個都不允許；同時影響建立選單與驗證。
    - `RequireToken(s)`：宣告圖外會用名字查詢的 Token。
+   - `RequireProperty(family, name)`：宣告圖外會用 `WriteProperty` 寫入的 Property。
    - `AddValidation((graph, report) => ...)`：用 `report.Error(code, message, fieldPath)`／`Warning` 回報。
-4. 執行時用 `definition.graph.DeepCopy()` 建立 runtime 副本，再 `await copy.TriggerAction(timing, pack, cancellationToken, name)`。
+4. 執行時用 `definition.graph.DeepCopy()` 建立 runtime 副本，再 `await copy.TriggerAction(timing, pack, cancellationToken, name)`；結果必須當場確定時改用 `copy.TriggerActionImmediate(timing, pack, name)`。
 5. 執行對象釋放時呼叫該副本的 `CancelObservedExecutions()`；取消會傳到 await 的呼叫端，呼叫端要自己收尾。
 
 `LogicGraphEditor` 以 `[InitializeOnLoad]` 向 GraphKit 登記 Domain Reload 解析器（`ResolveAfterReload`）：依 `CreateBinding` 產生的文件 Id 找回原欄位，視窗在編譯或進出 Play Mode 後才能自動接回原文件與未存草稿。改動文件 Id 的格式時兩處要一起改；呼叫端自訂的 binding 無法重建，重載後仍要從原入口重新開啟。
@@ -180,7 +192,7 @@ public sealed class LogAmountAction : ActionBase<MyPack>
 
 ## 7. 執行觀察
 
-`LogicGraph<,>` 實作 GraphKit 的 `IGraphExecutionDocument`。`DeepCopy()` 共用觀察 source 並保留當下的內容版本；`InvalidateValidation()` 只推進該文件的版本。每次有觀察者的 `TriggerAction` 建立一個 session；`ActionSlot.Execute`／`FormulaSlot.Evaluate` 在有效且未停用的載體入口建立 visit，**先 await Hold 再執行內容**，成功、例外、取消都回報。資產 scope 為 `asset:<instance id>`；binding 在呼叫端 scope 求值。獨立的 `CreateTokenTable` 查詢不算時機 session。
+`LogicGraph<,>` 實作 GraphKit 的 `IGraphExecutionDocument`。`DeepCopy()` 共用觀察 source 並保留當下的內容版本；`InvalidateValidation()` 只推進該文件的版本。每次有觀察者的 `TriggerAction` 建立一個 session（`TriggerActionImmediate` 不建立）；`ActionSlot.Execute`／`FormulaSlot.Evaluate` 在有效且未停用的載體入口建立 visit，**先 await Hold 再執行內容**，成功、例外、取消都回報。資產 scope 為 `asset:<instance id>`；binding 在呼叫端 scope 求值。獨立的 `CreateTokenTable` 查詢不算時機 session。
 
 ## 8. 描述編譯
 

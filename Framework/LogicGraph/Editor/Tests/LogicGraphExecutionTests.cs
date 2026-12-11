@@ -126,7 +126,7 @@ public sealed class LogicGraphExecutionTests
 
     [TestCase(false)]
     [TestCase(true)]
-    public async Task FormulaFailureUsesTypeDefaultWithoutConsumingConstantAndPreservesCancellation(bool cancel)
+    public async Task FormulaFailurePropagatesWithoutConsumingConstantAndPreservesCancellation(bool cancel)
     {
         var slot = new IntSlot(42);
         slot.SetNode(new GraphNode(new ThrowingInt { Cancel = cancel }));
@@ -134,11 +134,8 @@ public sealed class LogicGraphExecutionTests
             Assert.ThrowsAsync(Is.InstanceOf<OperationCanceledException>(),
                 async () => await slot.Evaluate(new Pack(), new TokenTable<Pack>()));
         else
-        {
-            UnityEngine.TestTools.LogAssert.Expect(UnityEngine.LogType.Warning,
-                new System.Text.RegularExpressions.Regex("求值失敗：formula failure"));
-            Assert.That(await slot.Evaluate(new Pack(), new TokenTable<Pack>()), Is.Zero);
-        }
+            Assert.ThrowsAsync<InvalidOperationException>(
+                async () => await slot.Evaluate(new Pack(), new TokenTable<Pack>()));
         slot.SetNode(null);
         Assert.That(await slot.Evaluate(new Pack(), new TokenTable<Pack>()), Is.EqualTo(42));
     }
@@ -721,6 +718,97 @@ public sealed class LogicGraphExecutionTests
             UnityEngine.Object.DestroyImmediate(asset);
             AssetGraphSchema.InvalidateCache();
         }
+    }
+
+    [Test]
+    public async Task RestorePropertiesReturnsRetainedValuesToTheCapturedState()
+    {
+        var property = new GraphProperty("Count", new IntSlot(0)) { RetainValue = true };
+        var graph = PropertyGraph(property, out _);
+
+        // 還沒有任何值時的快照：還原等於回到未寫入。
+        var empty = graph.CaptureProperties();
+        var first = new Pack();
+        await graph.TriggerAction(Timing.Run, first);
+        Assert.That(first.Count, Is.EqualTo(1));
+
+        var afterOne = graph.CaptureProperties();
+        await graph.TriggerAction(Timing.Run, new Pack());
+        await graph.TriggerAction(Timing.Run, new Pack());
+
+        graph.RestoreProperties(afterOne);
+        var next = new Pack();
+        await graph.TriggerAction(Timing.Run, next);
+        Assert.That(next.Count, Is.EqualTo(2), "還原後從快照當時的 1 接著算。");
+
+        // 同一份快照可以重複還原。
+        graph.RestoreProperties(afterOne);
+        var again = new Pack();
+        await graph.TriggerAction(Timing.Run, again);
+        Assert.That(again.Count, Is.EqualTo(2));
+
+        graph.RestoreProperties(empty);
+        var fresh = new Pack();
+        await graph.TriggerAction(Timing.Run, fresh);
+        Assert.That(fresh.Count, Is.EqualTo(1), "快照當時還沒寫入，還原後回到初始內容。");
+
+        Assert.Throws<ArgumentException>(() => graph.DeepCopy().RestoreProperties(afterOne), "只接受本圖實例的快照。");
+        Assert.Throws<ArgumentNullException>(() => graph.RestoreProperties(null));
+    }
+
+    [Test]
+    public void ImmediateTriggerCompletesWithoutObservationAndRejectsWaitingNodes()
+    {
+        var graph = new LogicGraph<Timing, Pack>();
+        var node = new GraphNode(new Increment());
+        node.EnsureId();
+        graph.ActionGroups.Add(new ActionTimingGroup<Timing, Pack> { Timing = Timing.Run, Actions = new() { Slot(node) } });
+        Assert.That(graph.HasActions(Timing.Run), Is.True);
+
+        // 有觀察者並對節點下了 Hold：一般觸發會停在那裡，立即執行不建立 session，照常跑完。
+        using var observation = graph.ExecutionSource.Observe();
+        graph.ExecutionSource.SetHoldForNextExecution(new GraphExecutionNodeKey(node.Id), graph.ExecutionRevision, true);
+        int sessions = graph.ExecutionSource.Sessions.Count;
+        var pack = new Pack();
+        graph.TriggerActionImmediate(Timing.Run, pack);
+        Assert.That(pack.Count, Is.EqualTo(1));
+        Assert.That(graph.ExecutionSource.Sessions.Count, Is.EqualTo(sessions), "立即執行不建立觀察 session。");
+
+        // 動作的例外原樣丟出。
+        var failing = new LogicGraph<Timing, Pack>();
+        failing.ActionGroups.Add(new ActionTimingGroup<Timing, Pack> { Timing = Timing.Run, Actions = new() { Slot(new GraphNode(new Failing())) } });
+        Assert.That(Assert.Throws<InvalidOperationException>(() => failing.TriggerActionImmediate(Timing.Run, new Pack())).Message,
+            Is.EqualTo("expected node failure"));
+
+        // 真的在等待的節點：取消並報錯，等待之後的內容不會執行。
+        var waiting = new Waiting();
+        var stuck = new LogicGraph<Timing, Pack>();
+        stuck.ActionGroups.Add(new ActionTimingGroup<Timing, Pack> { Timing = Timing.Run, Actions = new() { Slot(new GraphNode(waiting)) } });
+        var stuckPack = new Pack();
+        Assert.That(Assert.Throws<InvalidOperationException>(() => stuck.TriggerActionImmediate(Timing.Run, stuckPack, "stuck")).Message,
+            Does.Contain("stuck 沒有當場完成"));
+        Assert.That(waiting.Seen.IsCancellationRequested, Is.True);
+        Assert.That(stuckPack.Count, Is.Zero);
+    }
+
+    [Test]
+    public void DeepCopyReusesTheSourceRuntimeStructureCheck()
+    {
+        // 啟用中的空動作欄位是結構錯誤。
+        var graph = new LogicGraph<Timing, Pack>();
+        var slot = Slot(new GraphNode(new Increment()));
+        graph.ActionGroups.Add(new ActionTimingGroup<Timing, Pack> { Timing = Timing.Run, Actions = new() { slot } });
+        graph.TriggerActionImmediate(Timing.Run, new Pack());
+
+        // 來源檢查過之後才被程式改壞、又沒有呼叫 InvalidateValidation：複本沿用來源的結果，不重新檢查。
+        slot.SetNode(new GraphNode());
+        var reused = graph.DeepCopy();
+        Assert.DoesNotThrow(() => reused.TriggerActionImmediate(Timing.Run, new Pack()));
+
+        // 照規則呼叫 InvalidateValidation 之後，來源與新的複本都會重新檢查。
+        graph.InvalidateValidation();
+        var rechecked = graph.DeepCopy();
+        Assert.Throws<InvalidOperationException>(() => rechecked.TriggerActionImmediate(Timing.Run, new Pack()));
     }
 
     [Test]

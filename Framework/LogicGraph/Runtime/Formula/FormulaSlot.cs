@@ -72,7 +72,7 @@ public abstract class FormulaSlot<TResult, TFormula, TToken, TAsset, TPack> : Fo
     protected virtual TResult EvaluateUnlinked(TPack pack) => _default;
 
     /// <summary>透過此入口求子公式值，沿用收到的 pack 與 tokens，以保留停用、保底值、Token／資產作用域與執行觀察處理。</summary>
-    /// <remarks>每次呼叫重新求值；求值失敗記錄錯誤並回傳 default，取消仍向外傳遞。</remarks>
+    /// <remarks>每次呼叫重新求值；節點本體的例外與取消都向呼叫端傳遞，不改用 default。</remarks>
     public async UniTask<TResult> Evaluate(TPack pack, TokenTable<TPack> tokens)
     {
         if (_node == null) return EvaluateUnlinked(pack);
@@ -89,12 +89,8 @@ public abstract class FormulaSlot<TResult, TFormula, TToken, TAsset, TPack> : Fo
             return result;
         }
         catch (OperationCanceledException) { visit?.Cancel(); throw; }
-        catch (Exception exception)
-        {
-            visit?.Fail(exception);
-            Debug.LogWarning($"[LogicGraph] {GetType().Name} 求值失敗：{exception.Message}，改用 default({typeof(TResult).Name})。");
-            return default;
-        }
+        // 求值例外不吞掉：靜默換成 default 會讓錯誤的數值繼續往下算，和動作例外一樣中止流程。
+        catch (Exception exception) { visit?.Fail(exception); throw; }
     }
 
     private async UniTask<TResult> EvaluateCore(TPack pack, TokenTable<TPack> tokens)

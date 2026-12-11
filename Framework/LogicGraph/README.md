@@ -252,7 +252,7 @@ namespace LogicGraphQuickStart
 
 - 用程式修改圖之後，呼叫 `InvalidateValidation()` 撤銷 runtime 檢查快取與編輯器旗標。可用 `TryValidate(out error)` 檢查結構，或透過 Inspector／`LogicGraphEditor.Verify(owner)` 手動檢查含 Usage 的規則；`MarkValidated()` 不會略過 runtime 檢查。
 - Token 是具名的計算，不是快取變數，每次查詢都重新求值（包含隨機公式）。查詢要帶具體的 Slot 型別：`await tokens.Resolve<int>(typeof(DemoIntSlot), "Amount", pack)` 需要圖裡另外有一個該族、名為 `Amount` 的 Token，不是指動作上同名的欄位。
-- 未接來源使用常數；已接來源停用、遺失、型別不符或求值例外回 default(T)，例外記錄警告，取消仍向外傳遞。
+- 未接來源使用常數；已接來源停用、遺失或型別不符回 default(T)；求值例外與取消都向外傳遞。
 - 每次執行的上下文放在 Pack，不要把節點的序列化欄位當跨呼叫的快取。
 
 ## 整合
@@ -289,12 +289,15 @@ public sealed class RestrictedSkillDefinition : ScriptableObject,
 
 - `AllowTimings` 同時控制建立選單與驗證。null 表示全部，空集合表示一個都不允許。
 - `RequireToken`／`RequireTokens` 宣告圖外會用名字查詢的 Token。
+- `RequireProperty(family, name)` 宣告圖外會用 `WriteProperty` 寫入的 Property；名稱或族對不上時驗證報錯。
 - 自訂檢查用 `usage.AddValidation((graph, report) => ...)`，以 `report.Error(code, message, fieldPath)` 或 `report.Warning(...)` 回報。callback 收到的是正在驗證的文件（可能是工作副本）。
 - 設定與驗證**不可修改** Owner、圖或資產；它們每次查詢時重新評估，不序列化進圖。
 
 規則套用到該 Owner 上相同 Timing／Pack 的所有文件。多個圖欄位要從各自的 Inspector 按鈕或明確 binding 開啟。自動探索包含直接序列化欄位（含繼承的 private 欄位），排除非序列化的 runtime 快取。
 
 ### Property
+
+Property 是圖實例自己的具名儲存格，有三種用途：同一張圖裡前面寫後面讀；RetainValue 開啟時當作跨次觸發的記憶；以及讓圖外（程式或另一張圖的動作）用 `graph.WriteProperty(typeof(MyIntSlot), "Damage", 5)` 把值送進來，給下一次觸發使用。
 
 ```csharp
 [Serializable]
@@ -320,7 +323,7 @@ public sealed class RememberTarget : ActionBase<MyContext>
 
 LogicGraph 實作 GraphKit 的 `IGraphExecutionDocument`。`DeepCopy()` 共用觀察來源並保留內容版本，但不共用執行狀態。每次有觀察者的 `TriggerAction` 建立一個獨立 session；Action／Formula Slot 在執行內容前 await Hold。資產根節點在 `asset:<instance id>` 範圍有自己的 visit，binding 在呼叫端範圍求值。
 
-用 `TriggerAction(timing, pack, cancellationToken, executionName)` 提供生命週期與可讀的執行名稱。釋放時呼叫該圖實例的 `CancelObservedExecutions()`，只取消**這個實例**的觀察 session；取消會傳到 await 的呼叫端。停用的節點不會進入或被 Hold。
+用 `TriggerAction(timing, pack, cancellationToken, executionName)` 提供生命週期與可讀的執行名稱。釋放時呼叫該圖實例的 `CancelObservedExecutions()`，只取消**這個實例**的觀察 session；取消會傳到 await 的呼叫端。停用的節點不會進入或被 Hold。結果必須當場確定時用 `TriggerActionImmediate(timing, pack, executionName)`：不建立觀察 session、不受 Hold 影響，有節點真的等待時報錯。
 
 ## 圖的模型
 
