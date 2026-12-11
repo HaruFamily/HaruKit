@@ -45,6 +45,8 @@ where TTiming : Enum
     public IReadOnlyList<GraphDiagnostic> CollectDiagnostics(IExternalTokenKeys external = null, IGraphDomainDiagnostics domain = null)
         => RunValidation(external, domain ?? external as IGraphDomainDiagnostics, updateValidationState: false);
 
+    // GraphKit 的 IGraphDocumentValidation 只在編輯器宣告這兩個成員（Owner 驗證是編輯器流程），Player 沒有可實作的對象。
+#if UNITY_EDITOR
     IReadOnlyList<GraphDiagnostic> IGraphDocumentValidation.CollectDiagnostics(UnityEngine.Object owner)
         => RunOwnerValidation(owner, false);
 
@@ -53,6 +55,7 @@ where TTiming : Enum
         RunOwnerValidation(owner, true);
         EmitSummary(owner != null ? owner.name : "LogicGraph");
     }
+#endif
 
     private IReadOnlyList<GraphDiagnostic> RunOwnerValidation(UnityEngine.Object owner, bool updateValidationState)
     {
@@ -133,6 +136,8 @@ where TTiming : Enum
 
         ReportAssetCycles();
 
+        // 領域驗證（IGraphDomainDiagnostics）在 GraphKit 只於編輯器宣告；Player 的結構檢查不含它。
+#if UNITY_EDITOR
         if (domain != null)
         {
             // Provider 只取得文件與本次的結果容器，不可覆寫 Core 已收集的問題。
@@ -145,6 +150,7 @@ where TTiming : Enum
             foreach (var diagnostic in domainDiagnostics)
                 if (diagnostic != null) _diagnostics.Add(diagnostic);
         }
+#endif
 
         usage?.Collect(this, _diagnostics);
 
