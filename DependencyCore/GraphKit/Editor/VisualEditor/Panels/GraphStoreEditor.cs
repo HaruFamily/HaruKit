@@ -4,14 +4,15 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using UnityEditor;
+using UnityEditorInternal;
 using UnityEngine;
 
 /// <summary>
 /// 值庫的 Inspector，畫成兩層字典：型別 →（Key → 值）。
 /// 上半是預放值（會存檔，可直接把資產拖進清單），下半唯讀顯示執行中寫入的值（不存檔）。
 /// </summary>
-// 值的輸入框交給 Unity 內建的 PropertyField 畫 Slot 的 _default 欄位：
-// 清單的多選拖放、排序、Undo、存檔都是內建行為，不另外實作。
+// 值的輸入框交給 Unity 內建的 PropertyField 畫 Slot 的 _default 欄位，Undo 與存檔是內建行為。
+// 清單改用 ReorderableList 自己畫：內建清單每一項前面固定是「Element N」，窄欄裡會被擠成「Elem」。
 [CustomEditor(typeof(GraphStore))]
 public sealed class GraphStoreEditor : Editor
 {
@@ -19,8 +20,17 @@ public sealed class GraphStoreEditor : Editor
     private const float RemoveWidth = 20f;
 
     private SerializedProperty presets;
-    // 型別群組的收合狀態只跟著這個 Inspector，不存檔。
-    private readonly HashSet<string> collapsed = new HashSet<string>();
+    // 型別群組與清單值的收合狀態存在 SessionState（同一次開編輯器內記得，不存檔）；預設展開。
+    // 不能放在 Editor 的欄位：選取改變時 Unity 會重建 Inspector，連鎖定的 Inspector 也會，狀態就跟著重置。
+    private bool IsCollapsed(string id) => SessionState.GetBool(CollapseKey(id), false);
+    private void SetCollapsed(string id, bool value)
+    {
+        if (value) SessionState.SetBool(CollapseKey(id), true);
+        else SessionState.EraseBool(CollapseKey(id));
+    }
+    private string CollapseKey(string id) => $"HaruFamily.GraphStoreEditor.{target.GetInstanceID()}.{id}";
+    // 每個清單值一個 ReorderableList，以欄位路徑為鍵；刪掉一格後路徑會對到下一格，所以每次畫之前都重新指定欄位。
+    private readonly Dictionary<string, ReorderableList> lists = new Dictionary<string, ReorderableList>();
 
     private static Color HeaderColor => EditorGUIUtility.isProSkin ? new Color(0.17f, 0.17f, 0.17f) : new Color(0.72f, 0.72f, 0.72f);
     private static Color ColumnColor => EditorGUIUtility.isProSkin ? new Color(0.20f, 0.20f, 0.20f) : new Color(0.78f, 0.78f, 0.78f);
@@ -105,12 +115,12 @@ public sealed class GraphStoreEditor : Editor
         EditorGUILayout.Space(2f);
         Rect rect = GUILayoutUtility.GetRect(0f, 22f, GUILayout.ExpandWidth(true));
         if (Event.current.type == EventType.Repaint) EditorGUI.DrawRect(rect, HeaderColor);
-        bool open = !collapsed.Contains(id);
+        bool open = !IsCollapsed(id);
         var addRect = new Rect(rect.xMax - 24f, rect.y + 2f, 22f, rect.height - 4f);
         if (canAdd && GUI.Button(addRect, new GUIContent("＋", "在這個型別加一格"), EditorStyles.miniButton)) add = true;
         var foldRect = new Rect(rect.x + 4f, rect.y + 2f, rect.width - 32f, rect.height - 4f);
         bool next = EditorGUI.Foldout(foldRect, open, new GUIContent($"{title}　（{count}）", tooltip), true, EditorStyles.foldout);
-        if (next != open) { if (next) collapsed.Remove(id); else collapsed.Add(id); }
+        if (next != open) SetCollapsed(id, !next);
         return next;
     }
 
@@ -179,18 +189,7 @@ public sealed class GraphStoreEditor : Editor
             {
                 // 清單的摺疊箭頭要留位置，否則會壓到分隔線。
                 if (value.isArray && value.propertyType != SerializedPropertyType.String)
-                {
-                    using (new EditorGUILayout.HorizontalScope())
-                    {
-                        GUILayout.Space(12f);
-                        // 清單每一項前面的「Element N」只需要窄窄一欄，其餘留給內容。
-                        float labelWidth = EditorGUIUtility.labelWidth;
-                        EditorGUIUtility.labelWidth = 72f;
-                        using (new EditorGUILayout.VerticalScope())
-                            EditorGUILayout.PropertyField(value, new GUIContent($"{value.arraySize} 項", "可以把資產從 Project 視窗拖到這一列上，一次加進清單"), true);
-                        EditorGUIUtility.labelWidth = labelWidth;
-                    }
-                }
+                    ListValue(value, ListElementType(preset.FamilyType));
                 else EditorGUILayout.PropertyField(value, GUIContent.none, true);
             }
             else DrawFallbackValue(store, preset);
@@ -199,6 +198,119 @@ public sealed class GraphStoreEditor : Editor
         bool remove = RemoveButton();
         EndRow(line);
         return remove;
+    }
+
+    // ===== 清單值 =====
+
+    private const float IndexWidth = 22f;
+
+    /// <summary>
+    /// 畫清單值：標題列可以收合；每一項前面只放序號；可拖曳排序，也可以把資產從 Project 視窗拖到清單上一次加進去
+    /// （收起來時拖到標題列上）。
+    /// </summary>
+    private void ListValue(SerializedProperty value, Type elementType)
+    {
+        string foldId = "list:" + value.propertyPath;
+        bool acceptsAssets = elementType != null && typeof(UnityEngine.Object).IsAssignableFrom(elementType);
+        string title = $"{value.arraySize} 項" + (acceptsAssets ? "　可把資產拖到這裡加入" : "");
+
+        if (IsCollapsed(foldId))
+        {
+            Rect header = GUILayoutUtility.GetRect(0f, 20f, GUILayout.ExpandWidth(true));
+            if (Event.current.type == EventType.Repaint) ReorderableList.defaultBehaviours.DrawHeaderBackground(header);
+            if (ListFoldout(header, false, title)) SetCollapsed(foldId, false);
+            if (acceptsAssets) AcceptDrop(header, value, elementType);
+            return;
+        }
+
+        if (!lists.TryGetValue(value.propertyPath, out ReorderableList list))
+        {
+            list = new ReorderableList(serializedObject, value, true, true, true, true)
+            {
+                headerHeight = 18f,
+                footerHeight = 16f,
+            };
+            lists.Add(value.propertyPath, list);
+        }
+        list.serializedProperty = value;
+
+        list.drawHeaderCallback = rect =>
+        {
+            if (!ListFoldout(rect, true, title)) SetCollapsed(foldId, true);
+        };
+        list.drawElementCallback = (rect, index, active, focused) =>
+        {
+            SerializedProperty item = value.GetArrayElementAtIndex(index);
+            rect.y += 1f;
+            var number = new Rect(rect.x, rect.y, IndexWidth, EditorGUIUtility.singleLineHeight);
+            GUI.Label(number, (index + 1).ToString(), EditorStyles.miniLabel);
+            var field = new Rect(rect.x + IndexWidth, rect.y, rect.width - IndexWidth, EditorGUI.GetPropertyHeight(item, true));
+            EditorGUI.PropertyField(field, item, GUIContent.none, true);
+        };
+        list.elementHeightCallback = index => EditorGUI.GetPropertyHeight(value.GetArrayElementAtIndex(index), true) + 4f;
+        list.drawNoneElementCallback = rect => EditorGUI.LabelField(rect, "（空）", EditorStyles.miniLabel);
+
+        list.DoLayoutList();
+        if (acceptsAssets) AcceptDrop(GUILayoutUtility.GetLastRect(), value, elementType);
+    }
+
+    /// <summary>清單標題的收合箭頭；整列都可以點。回傳點完之後是否展開。</summary>
+    private static bool ListFoldout(Rect rect, bool open, string title)
+    {
+        // ReorderableList 的標題內容區從背景左緣往內縮 6px；收起時自己畫的背景比照，箭頭位置才不會跳。
+        var foldRect = new Rect(rect.x + (open ? 10f : 16f), rect.y + 1f, rect.width - (open ? 10f : 16f), EditorGUIUtility.singleLineHeight);
+        // 拖曳中不經過 Foldout：它會在拖曳停留時自動展開並吃掉事件，資產就放不進清單。拖曳事件不畫東西，略過不影響畫面。
+        EventType type = Event.current.type;
+        if (type == EventType.DragUpdated || type == EventType.DragPerform || type == EventType.DragExited) return open;
+        return EditorGUI.Foldout(foldRect, open, new GUIContent(title, open ? "收起這個清單" : "展開這個清單"), true, EditorStyles.foldout);
+    }
+
+    /// <summary>把拖到清單上的資產加到尾端；只收資產檔裡、型別相符的物件（場景物件存不進資產）。</summary>
+    private static void AcceptDrop(Rect area, SerializedProperty value, Type elementType)
+    {
+        Event e = Event.current;
+        if ((e.type != EventType.DragUpdated && e.type != EventType.DragPerform) || !area.Contains(e.mousePosition)) return;
+
+        var accepted = new List<UnityEngine.Object>();
+        foreach (UnityEngine.Object dragged in DragAndDrop.objectReferences)
+        {
+            UnityEngine.Object match = MatchDropped(dragged, elementType);
+            if (match != null) accepted.Add(match);
+        }
+        if (accepted.Count == 0) return;
+
+        DragAndDrop.visualMode = DragAndDropVisualMode.Copy;
+        if (e.type == EventType.DragPerform)
+        {
+            DragAndDrop.AcceptDrag();
+            foreach (UnityEngine.Object asset in accepted)
+            {
+                int at = value.arraySize;
+                value.InsertArrayElementAtIndex(at);
+                value.GetArrayElementAtIndex(at).objectReferenceValue = asset;
+            }
+            GUI.changed = true;
+        }
+        e.Use();
+    }
+
+    private static UnityEngine.Object MatchDropped(UnityEngine.Object dragged, Type elementType)
+    {
+        if (dragged == null || !EditorUtility.IsPersistent(dragged)) return null;
+        if (elementType.IsInstanceOfType(dragged)) return dragged;
+        // 拖 Prefab 進「元件」清單時取 Prefab 根上的那個元件。
+        if (dragged is GameObject go && typeof(Component).IsAssignableFrom(elementType)) return go.GetComponent(elementType);
+        return null;
+    }
+
+    /// <summary>清單族的元素型別（List&lt;T&gt; 的 T、T[] 的 T）；不是清單回 null。</summary>
+    private static Type ListElementType(Type slotType)
+    {
+        Type result = slotType == null ? null : HGReflect.ResultType(slotType);
+        if (result == null) return null;
+        if (result.IsArray) return result.GetElementType();
+        if (result.IsGenericType && result.GetGenericTypeDefinition() == typeof(List<>)) return result.GetGenericArguments()[0];
+        return null;
     }
 
     // Slot 沒有 _default 欄位（自訂的 Slot 基底）時，退回 GraphKit 的通用輸入框。
