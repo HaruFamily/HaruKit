@@ -104,7 +104,7 @@ GraphKit 是**沒有領域語意**的序列化節點圖：提供節點載體、�
   - 圖外程式直接對值庫 `Write<TSlot>(key, value)`／`TryRead<TSlot>(key, out value)`；`Capture()`／`Restore(snapshot)` 記下與還原整個值庫（深層複製、可重複還原、只認本值庫的快照），供試算復原與失敗回復；`Remove`／`Clear` 清除。
   - 已移除：`RetainValue`／`_executionLocal`（保留開關）、每圖實例各一份的執行期儲存。需要「每個實例各一份」時給每個實例不同的值庫或不同的 Key。
   - **預放值**（`GraphStorePreset`，序列化在值庫資產的 `_presets`）：手動先放好的內容，Key＋借用該族 Slot 的 `_default` 存值，族身分＝Slot 型別。那一格未寫入時，讀取回預放值的深層複製，**優先於 Property 定義上的初始內容**；圖改不到資產上的預放值。`TryRead` 對有預放值的格子回 true；`IsWritten`／`HasValue` 仍只看執行期寫入。同（族, Key）重複時取第一個。預放值被編輯（`OnValidate`、`AddPreset`／`RemovePreset`）時丟掉已落地但未寫入的副本。
-  - 值庫 Inspector 是 `Editor/VisualEditor/Panels/GraphStoreEditor.cs`：上半編輯預放值（「＋ 新增一格」列出專案所有公開、非 Union、非測試組件的 Slot 族；值用 Unity 內建 `PropertyField` 畫 Slot 的 `_default`，所以清單可以直接多選拖放資產，Undo 與存檔是內建行為；Slot 沒有 `_default` 欄位時退回 `HGValueField`），下半唯讀列出執行中寫入的值並可清除。
+  - 值庫 Inspector 是 `Editor/VisualEditor/Panels/GraphStoreEditor.cs`：上半編輯預放值（「＋ 新增一格」列出專案所有公開、非 Union、非測試組件的 Slot 族；值用 Unity 內建 `PropertyField` 畫 Slot 的 `_default`，Undo 與存檔是內建行為；清單值改用 `ReorderableList` 畫（每一項前面只放序號，不用內建的「Element N」），標題列可以收合（預設展開；型別群組與清單的收合狀態存在 `SessionState`，選取改變重建 Inspector 也記得，不存檔；拖曳中不經過 `Foldout`，避免它自動展開並吃掉拖放），可拖曳排序，把資產從 Project 視窗拖到清單上（收起時拖到標題列）會加到尾端（只收資產檔裡、型別相符的物件；拖 Prefab 進元件清單取根上的元件）；Slot 沒有 `_default` 欄位時退回 `HGValueField`），下半唯讀列出執行中寫入的值並可清除。
 - 側邊庫直接呈現圖層定義。標題列顯示值庫名稱（未指定顯示「未指定值庫」）；展開後第一列選值庫資產、第二列填 Key（留空＝沿用名稱），其下才是初始內容。新定義沿用同一個庫裡最後一個已指定的值庫。MCP `configure_property` 以 `store_path`／`store_key` 設定（空字串＝清除／沿用名稱）。
 - 寫入目標由 `PropertySlot.Node` 保存，介面只用目標選單；PropertyNode 無接收端。舊輸入欄位與型別已移除，既有資產已由 Unity 重存。
 - `PropertySlotBase` 欄位的型別 chip 依 `FamilyType` 顯示對應 FormulaSlot 族的 `[HGKind]` 名稱；未指定名稱時沿用結果型別短名。
